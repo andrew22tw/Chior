@@ -104,6 +104,8 @@ class App(tk.Tk):
         self.wishes = []                      # [{date, site, shift, order}]
         self.site_vars = {s: tk.BooleanVar(value=(s == core.SITES[0])) for s in core.SITES}
         self.shift_vars = {s: tk.BooleanVar(value=(s == "白班")) for s in core.SHIFTS}
+        self.backup_last = tk.BooleanVar(value=False)   # 加入時套用到那一列（依帳號各自設定）
+        self.keep_order = tk.BooleanVar(value=True)     # 照清單順序送出
         self.url = tk.StringVar(value=core.DEFAULT_URL)
         self.open_time = tk.StringVar(value=f"{prev.year}-{prev.month:02d}-14 09:00:00")
         self.preload = tk.IntVar(value=40)
@@ -168,6 +170,8 @@ class App(tk.Tk):
             ttk.Label(r, text=title, width=5).pack(side="left")
             for k, v in vs.items():
                 ttk.Checkbutton(r, text=k, variable=v).pack(side="left", padx=3)
+        ttk.Checkbutton(pref, text="備援放最後（同一天先試完各院區的診1、診2，最後才備援）",
+                        variable=self.backup_last).pack(anchor="w", padx=4)
         ttk.Label(pref, text="診別一律 診1 → 診2 → 備援（額滿就換下一個）\n個別要 診2 先，選取該列後按「⇄ 診2先」",
                   foreground="gray", justify="left").pack(anchor="w", padx=4)
         ttk.Button(pref, text="➕ 加入這個帳號的清單", command=self._add).pack(fill="x", padx=4, pady=6)
@@ -197,7 +201,7 @@ class App(tk.Tk):
         lf.pack(fill="both", expand=True, **P)
         cols = ("acct", "date", "wd", "site", "shift", "status")
         self.tree = ttk.Treeview(lf, columns=cols, show="headings", height=12, selectmode="extended")
-        for c, t, w in zip(cols, ("帳號", "日期", "星期", "院區", "班別", "結果"), (65, 60, 40, 55, 105, 240)):
+        for c, t, w in zip(cols, ("帳號", "日期", "星期", "院區", "班別", "結果"), (60, 50, 35, 50, 140, 210)):
             self.tree.heading(c, text=t)
             self.tree.column(c, width=w, anchor="w" if c == "status" else "center", stretch=(c == "status"))
         sb = ttk.Scrollbar(lf, command=self.tree.yview)
@@ -224,8 +228,10 @@ class App(tk.Tk):
         ttk.Label(adv, text="準時送出（不會提早）", foreground="gray").grid(row=0, column=2, columnspan=2, sticky="w", **P)
         ttk.Label(adv, text="未開放持續重試(秒)").grid(row=0, column=4, sticky="e", **P)
         ttk.Spinbox(adv, from_=10, to=600, width=5, textvariable=self.retry_sec).grid(row=0, column=5, sticky="w")
-        ttk.Checkbutton(adv, text="保存網頁原始碼與網路請求（captures/，密碼會遮蔽）", variable=self.capture
-                        ).grid(row=1, column=0, columnspan=6, sticky="w", **P)
+        ttk.Checkbutton(adv, text="保存原始碼與網路請求（密碼會遮蔽）", variable=self.capture
+                        ).grid(row=1, column=0, columnspan=3, sticky="w", **P)
+        ttk.Checkbutton(adv, text="照清單順序送出（取消＝日期由後往前）", variable=self.keep_order
+                        ).grid(row=1, column=3, columnspan=3, sticky="w", **P)
         ttk.Label(adv, text="網址").grid(row=2, column=0, sticky="e", **P)
         ttk.Entry(adv, textvariable=self.url).grid(row=2, column=1, columnspan=5, sticky="we", **P)
         adv.columnconfigure(5, weight=1)
@@ -355,7 +361,8 @@ class App(tk.Tk):
             for s in sites:
                 for h in shifts:
                     if (uid, d, s, h) not in have:
-                        self.wishes.append({"uid": uid, "date": d, "site": s, "shift": h, "order": DEFAULT_ORDER})
+                        self.wishes.append({"uid": uid, "date": d, "site": s, "shift": h, "order": DEFAULT_ORDER,
+                                            "bl": self.backup_last.get()})
                         n += 1
         self.picked.clear()
         self._draw_calendar()
@@ -367,7 +374,7 @@ class App(tk.Tk):
         self.tree.delete(*self.tree.get_children())
         for i, w in enumerate(self.wishes):
             d = w["date"]
-            shift = w["shift"] + ("（診2先）" if w["order"] == SWAP_ORDER else "")
+            shift = w["shift"] + ("（診2先）" if w["order"] == SWAP_ORDER else "") + ("（備援最後）" if w.get("bl") else "")
             self.tree.insert("", "end", iid=str(i), values=(w["uid"], f"{d.month}/{d.day}", WEEK[d.weekday()], w["site"],
                                                             shift, w.get("status", "")))
         self.count_lbl.config(text=f"共 {len(self.wishes)} 筆\n{len(self._accounts())} 個帳號")
@@ -481,6 +488,33 @@ class App(tk.Tk):
         self.q.put(("log", f"[{t}] {msg}"))
 
     # ----------------------------------------------------------- 執行 ----
+    def _expand(self, rows):
+        """把一個帳號的列轉成送出用的清單；勾「備援放最後」的日期，先排所有診1/診2，最後才排備援。
+        回傳 (wishes, 對應到清單列的索引)。"""
+        by_date, order = {}, []
+        for gi, w in rows:
+            if w["date"] not in by_date:
+                by_date[w["date"]] = []
+                order.append(w["date"])
+            by_date[w["date"]].append((gi, w))
+        out, idx = [], []
+        for d in order:
+            items = by_date[d]
+            last = any(w.get("bl") for _, w in items)
+            tail = []
+            for gi, w in items:
+                cl = CLINIC_ORDERS[w["order"]]
+                main = [c for c in cl if c != "備援"] if last else cl
+                if main:
+                    out.append({"date": d, "site": w["site"], "shift": w["shift"], "clinics": main})
+                    idx.append(gi)
+                if last and "備援" in cl:
+                    tail.append(({"date": d, "site": w["site"], "shift": w["shift"], "clinics": ["備援"]}, gi))
+            for t, gi in tail:
+                out.append(t)
+                idx.append(gi)
+        return out, idx
+
     def _per_account(self, dry_run=False):
         """依帳號分組：[(uid, 密碼, [(全域索引, wish)])]。缺密碼時跳出視窗補輸入。"""
         groups = []
@@ -520,15 +554,15 @@ class App(tk.Tk):
         self._save()
         self.stop = threading.Event()
         for uid, pw, rows in groups:
+            wishes, idx = self._expand(rows)
             opts = {
                 "url": self.url.get().strip(), "user_id": uid, "password": pw,
-                "wishes": [{"date": w["date"], "site": w["site"], "shift": w["shift"],
-                            "clinics": CLINIC_ORDERS[w["order"]]} for _, w in rows],
+                "wishes": wishes, "keep_order": self.keep_order.get(),
                 "open_ts": open_ts, "offset": self.offset, "preload_sec": self.preload.get(),
                 "retry_sec": self.retry_sec.get(), "capture": self.capture.get(), "headless": False,
             }
             self.log(f"{uid}：{len(rows)} 筆（密碼 {len(pw)} 個字，不顯示、不存檔）")
-            self._launch_one(uid, opts, [i for i, _ in rows])
+            self._launch_one(uid, opts, idx)
         self.log(f"共 {len(groups)} 個帳號、{len(self.wishes)} 筆；" +
                  ("排程中，請勿關閉視窗、勿讓電腦睡眠" if open_ts else "立即執行"))
 
@@ -541,11 +575,11 @@ class App(tk.Tk):
         self.stop = threading.Event()
         self.log("開始測試（不會送出預約）")
         for uid, _, rows in self._per_account(dry_run=True):
+            wishes, idx = self._expand(rows)
             opts = {"url": self.url.get().strip(), "user_id": uid, "password": "",
-                    "wishes": [{"date": w["date"], "site": w["site"], "shift": w["shift"],
-                                "clinics": CLINIC_ORDERS[w["order"]]} for _, w in rows],
+                    "wishes": wishes, "keep_order": self.keep_order.get(),
                     "dry_run": True, "capture": self.capture.get(), "headless": False, "keep_open": True}
-            self._launch_one(uid, opts, [i for i, _ in rows])
+            self._launch_one(uid, opts, idx)
 
     def _capture_only(self):
         if not self._ensure_url():

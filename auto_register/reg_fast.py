@@ -105,14 +105,16 @@ SHOW_JS = r"""
 """
 
 
-def build_plan(wishes):
-    """wishes: [{date, site, shift, clinics}] → 依日期分組（由後往前），每天的候選依清單順序 × 診別順序。"""
+def build_plan(wishes, keep_order=False):
+    """wishes: [{date, site, shift, clinics}] → 依日期分組；預設日期由後往前，keep_order=True 時照清單順序。
+    每天的候選依清單順序 × 診別順序。"""
     days = {}
     for idx, w in enumerate(wishes):
         d = w["date"].isoformat() if hasattr(w["date"], "isoformat") else str(w["date"])
         for c in (w.get("clinics") or ["診1", "診2", "備援"]):
             days.setdefault(d, []).append({"idx": idx, "location": w["site"], "shift": w["shift"], "clinic": c})
-    return [{"date": d, "cands": days[d]} for d in sorted(days, reverse=True)]
+    order = list(days) if keep_order else sorted(days, reverse=True)
+    return [{"date": d, "cands": days[d]} for d in order]
 
 
 class FastBooker:
@@ -247,7 +249,7 @@ class FastBooker:
         days = {d for d, _ in r["days"]}
         mine_days = {b[0] for b in r["mine"]}
         self.log("預定送出順序（同時送出各天；同一天依序）：")
-        for day in build_plan(o["wishes"]):
+        for day in build_plan(o["wishes"], o.get("keep_order", False)):
             dd = day["date"]
             warn = [] if dd in days else ["⚠ 不是系統的排班日"]
             if dd in mine_days:
@@ -267,7 +269,7 @@ class FastBooker:
     def run(self):
         from playwright.sync_api import sync_playwright
         o = self.o
-        plan = build_plan(o["wishes"])
+        plan = build_plan(o["wishes"], o.get("keep_order", False))
         with sync_playwright() as p:
             browser = core.launch_browser(p, o.get("headless", False), o.get("chrome_path"))
             ctx = browser.new_context()

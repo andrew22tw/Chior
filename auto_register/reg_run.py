@@ -48,6 +48,6 @@ url = a.url or os.environ.get("REG_URL") or data.get("url") or ""
 if not url:
     sys.exit("請提供系統網址：--url、環境變數 REG_URL，或 wishes.json 的 url")
 reg_fast.FastBooker({"url": url, "user_id": uid, "password": pw,
-                     "wishes": wishes, "open_ts": open_ts, "offset": offset, "preload_sec": 40,
+                     "wishes": wishes, "keep_order": bool(data.get("keep_order")), "open_ts": open_ts, "offset": offset, "preload_sec": 40,
                      "retry_sec": 120, "capture": True, "headless": True, "keep_open": False,
                      "chrome_path": a.chrome, "dry_run": a.dry_run}, log=log).run()

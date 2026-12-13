@@ -90,7 +90,8 @@ class App(tk.Tk):
         self.minsize(1000, 680)
         self.q = queue.Queue()
         self.offset, self.offset_src = 0.0, "本機時間（尚未校時）"
-        self.worker = None
+        self.workers = []                     # 每個帳號一個執行緒
+        self.creds = {}                       # 員編 -> 密碼，只在記憶體
         self.stop = threading.Event()
         self.row_items = []                   # 執行中：wish index -> tree item
 
@@ -129,8 +130,20 @@ class App(tk.Tk):
         mid = ttk.Frame(self)
         mid.pack(side="left", fill="both", expand=True, **P)
 
-        # ① 月曆
-        cal = ttk.LabelFrame(left, text="① 點選日期（可多選）")
+        # ① 帳號（先輸入帳號，再幫這個帳號選班）
+        acc = ttk.LabelFrame(left, text="① 帳號（先輸入，再幫他選班；不會存檔）")
+        acc.pack(fill="x", **P)
+        ttk.Label(acc, text="員編 ID").grid(row=0, column=0, sticky="e", padx=4, pady=3)
+        ttk.Entry(acc, textvariable=self.acc_id, width=18).grid(row=0, column=1, sticky="w", pady=3)
+        ttk.Label(acc, text="密碼").grid(row=1, column=0, sticky="e", padx=4, pady=3)
+        self.pw_entry = ttk.Entry(acc, textvariable=self.acc_pw, show="●", width=18)
+        self.pw_entry.grid(row=1, column=1, sticky="w", pady=3)
+        ttk.Checkbutton(acc, text="顯示", variable=self.acc_show,
+                        command=lambda: self.pw_entry.config(show="" if self.acc_show.get() else "●")
+                        ).grid(row=1, column=2, sticky="w", padx=4)
+
+        # ② 月曆
+        cal = ttk.LabelFrame(left, text="② 點選日期（可多選）")
         cal.pack(fill="x", **P)
         top = ttk.Frame(cal)
         top.pack(fill="x")
@@ -146,8 +159,8 @@ class App(tk.Tk):
                         ("平日", lambda d: d.weekday() < 5), ("清除", lambda d: False)]:
             ttk.Button(qk, text=txt, width=6, command=lambda fn=fn: self._quick(fn)).pack(side="left", padx=2)
 
-        # ② 班
-        pref = ttk.LabelFrame(left, text="② 選班")
+        # ③ 班
+        pref = ttk.LabelFrame(left, text="③ 選班")
         pref.pack(fill="x", **P)
         for title, vs in (("院區", self.site_vars), ("班別", self.shift_vars)):
             r = ttk.Frame(pref)
@@ -157,22 +170,10 @@ class App(tk.Tk):
                 ttk.Checkbutton(r, text=k, variable=v).pack(side="left", padx=3)
         ttk.Label(pref, text="診別一律 診1 → 診2 → 備援（額滿就換下一個）\n個別要 診2 先，選取該列後按「⇄ 診2先」",
                   foreground="gray", justify="left").pack(anchor="w", padx=4)
-        ttk.Button(pref, text="➕ 加入清單（日期 × 院區 × 班別）", command=self._add).pack(fill="x", padx=4, pady=6)
-
-        # 帳號（主畫面直接輸入；不存檔）
-        acc = ttk.LabelFrame(left, text="帳號（本次有效，不會存檔）")
-        acc.pack(fill="x", **P)
-        ttk.Label(acc, text="員編 ID").grid(row=0, column=0, sticky="e", padx=4, pady=3)
-        ttk.Entry(acc, textvariable=self.acc_id, width=18).grid(row=0, column=1, sticky="w", pady=3)
-        ttk.Label(acc, text="密碼").grid(row=1, column=0, sticky="e", padx=4, pady=3)
-        self.pw_entry = ttk.Entry(acc, textvariable=self.acc_pw, show="●", width=18)
-        self.pw_entry.grid(row=1, column=1, sticky="w", pady=3)
-        ttk.Checkbutton(acc, text="顯示", variable=self.acc_show,
-                        command=lambda: self.pw_entry.config(show="" if self.acc_show.get() else "●")
-                        ).grid(row=1, column=2, sticky="w", padx=4)
+        ttk.Button(pref, text="➕ 加入這個帳號的清單", command=self._add).pack(fill="x", padx=4, pady=6)
 
         # ④ 時間
-        tm = ttk.LabelFrame(left, text="④ 開放時間（國家標準時間）")
+        tm = ttk.LabelFrame(left, text="⑤ 開放時間（國家標準時間）")
         tm.pack(fill="x", **P)
         self.clock = ttk.Label(tm, font=("Consolas", 18, "bold"))
         self.clock.pack(anchor="w", padx=6)
@@ -192,11 +193,11 @@ class App(tk.Tk):
         self.countdown.pack(anchor="w", padx=6, pady=(0, 4))
 
         # ③ 清單
-        lf = ttk.LabelFrame(mid, text="③ 願望清單（每人每天只能 1 班：同一天多筆＝備選，依順序，成功一個就停）")
+        lf = ttk.LabelFrame(mid, text="④ 願望清單（每人每天只能 1 班：同一天多筆＝備選，依順序）")
         lf.pack(fill="both", expand=True, **P)
-        cols = ("date", "wd", "site", "shift", "status")
+        cols = ("acct", "date", "wd", "site", "shift", "status")
         self.tree = ttk.Treeview(lf, columns=cols, show="headings", height=12, selectmode="extended")
-        for c, t, w in zip(cols, ("日期", "星期", "院區", "班別", "結果"), (70, 45, 60, 110, 260)):
+        for c, t, w in zip(cols, ("帳號", "日期", "星期", "院區", "班別", "結果"), (65, 60, 40, 55, 105, 240)):
             self.tree.heading(c, text=t)
             self.tree.column(c, width=w, anchor="w" if c == "status" else "center", stretch=(c == "status"))
         sb = ttk.Scrollbar(lf, command=self.tree.yview)
@@ -336,34 +337,53 @@ class App(tk.Tk):
 
     # ----------------------------------------------------------- 清單 ----
     def _add(self):
+        uid, pw = self.acc_id.get().strip(), self.acc_pw.get()
+        if not uid or not pw:
+            return messagebox.showwarning("提醒", "請先在「① 帳號」輸入員編和密碼，再幫這個帳號選班")
+        if pw != pw.strip() and not messagebox.askyesno("提醒", "密碼前後有空白，確定嗎？"):
+            return
         sites = [k for k, v in self.site_vars.items() if v.get()]
         shifts = [k for k, v in self.shift_vars.items() if v.get()]
         if not self.picked:
             return messagebox.showwarning("提醒", "請先在月曆點選日期")
         if not sites or not shifts:
             return messagebox.showwarning("提醒", "院區、班別至少各勾一個")
-        have = {(w["date"], w["site"], w["shift"]) for w in self.wishes}
+        self.creds[uid] = pw
+        have = {(w["uid"], w["date"], w["site"], w["shift"]) for w in self.wishes}
         n = 0
         for d in sorted(self.picked):
             for s in sites:
                 for h in shifts:
-                    if (d, s, h) not in have:
-                        self.wishes.append({"date": d, "site": s, "shift": h, "order": DEFAULT_ORDER})
+                    if (uid, d, s, h) not in have:
+                        self.wishes.append({"uid": uid, "date": d, "site": s, "shift": h, "order": DEFAULT_ORDER})
                         n += 1
         self.picked.clear()
         self._draw_calendar()
         self._refresh_list()
         self._save()
-        self.log(f"加入 {n} 筆")
+        self.log(f"{uid}：加入 {n} 筆（目前帳號：{'、'.join(self._accounts())}）")
 
     def _refresh_list(self):
         self.tree.delete(*self.tree.get_children())
         for i, w in enumerate(self.wishes):
             d = w["date"]
             shift = w["shift"] + ("（診2先）" if w["order"] == SWAP_ORDER else "")
-            self.tree.insert("", "end", iid=str(i), values=(f"{d.month}/{d.day}", WEEK[d.weekday()], w["site"],
+            self.tree.insert("", "end", iid=str(i), values=(w["uid"], f"{d.month}/{d.day}", WEEK[d.weekday()], w["site"],
                                                             shift, w.get("status", "")))
-        self.count_lbl.config(text=f"共 {len(self.wishes)} 筆")
+        self.count_lbl.config(text=f"共 {len(self.wishes)} 筆\n{len(self._accounts())} 個帳號")
+
+    def _accounts(self):
+        """清單中出現的帳號（依第一次出現的順序）。"""
+        seen = []
+        for w in self.wishes:
+            if w["uid"] not in seen:
+                seen.append(w["uid"])
+        return seen
+
+    def _forget_unused(self):
+        for u in list(self.creds):
+            if u not in self._accounts():
+                del self.creds[u]
 
     def _sel(self):
         return sorted(int(i) for i in self.tree.selection())
@@ -398,7 +418,7 @@ class App(tk.Tk):
         if not self.wishes:
             return messagebox.showwarning("提醒", "清單是空的")
         data = {"url": self.url.get().strip(), "open_time": self.open_time.get().strip(),
-                "wishes": [{"date": w["date"].isoformat(), "site": w["site"], "shift": w["shift"],
+                "wishes": [{"account": w["uid"], "date": w["date"].isoformat(), "site": w["site"], "shift": w["shift"],
                             "clinics": CLINIC_ORDERS[w["order"]]} for w in self.wishes]}
         out = HERE / "wishes.json"
         out.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -407,6 +427,7 @@ class App(tk.Tk):
     def _del(self):
         sel = set(self._sel())
         self.wishes = [w for i, w in enumerate(self.wishes) if i not in sel]
+        self._forget_unused()
         self._refresh_list()
         self._draw_calendar()
         self._save()
@@ -414,6 +435,7 @@ class App(tk.Tk):
     def _clear(self):
         if self.wishes and messagebox.askyesno("清空", "確定清空整個清單？"):
             self.wishes = []
+            self.creds.clear()
             self._refresh_list()
             self._draw_calendar()
             self._save()
@@ -449,8 +471,8 @@ class App(tk.Tk):
                     self.wishes[i]["status"] = text
                     if self.tree.exists(str(i)):
                         self.tree.set(str(i), "status", text)
-        if self.worker and not self.worker.is_alive():
-            self.worker = None
+        if self.workers and not any(t.is_alive() for t in self.workers):
+            self.workers = []
             self._running(False)
         self.after(100, self._tick)
 
@@ -459,84 +481,96 @@ class App(tk.Tk):
         self.q.put(("log", f"[{t}] {msg}"))
 
     # ----------------------------------------------------------- 執行 ----
-    def _get_cred(self, need_pw=True):
-        """先用主畫面填的帳號；沒填才跳出視窗詢問。"""
-        uid, pw = self.acc_id.get().strip(), self.acc_pw.get()
-        if uid and (pw or not need_pw):
-            if pw != pw.strip():
-                if not messagebox.askyesno("提醒", "密碼前後有空白，確定要這樣送出嗎？"):
-                    return None
-            return (uid, pw)
-        return CredDialog(self).result
+    def _per_account(self, dry_run=False):
+        """依帳號分組：[(uid, 密碼, [(全域索引, wish)])]。缺密碼時跳出視窗補輸入。"""
+        groups = []
+        for uid in self._accounts():
+            pw = self.creds.get(uid, "")
+            if not pw and not dry_run:
+                c = CredDialog(self).result
+                if not c or c[0] != uid:
+                    messagebox.showwarning("提醒", f"{uid} 沒有密碼，已略過")
+                    continue
+                pw = self.creds[uid] = c[1]
+            rows = [(i, w) for i, w in enumerate(self.wishes) if w["uid"] == uid]
+            groups.append((uid, pw, rows))
+        return groups
 
     def _start(self, scheduled):
         if not self._ensure_url():
             return messagebox.showwarning("提醒", "請先輸入系統網址")
         if not self.wishes:
-            return messagebox.showwarning("提醒", "清單是空的，請先加入要登記的班")
+            return messagebox.showwarning("提醒", "清單是空的，請先輸入帳號再加入要登記的班")
         open_ts = None
         if scheduled:
             try:
                 open_ts = dt.datetime.strptime(self.open_time.get().strip(), "%Y-%m-%d %H:%M:%S").timestamp()
             except ValueError:
-                return messagebox.showwarning("提醒", "開放時間格式應為 2026-12-14 09:00:00")
+                return messagebox.showwarning("提醒", "開放時間格式應為 2026-12-15 09:00:00")
             if open_ts < time.time() + self.offset:
                 if not messagebox.askyesno("提醒", "開放時間已過，要立即執行嗎？"):
                     return
                 open_ts = None
-        cred = self._get_cred()
-        if not cred:
+        groups = self._per_account()
+        if not groups:
             return
         for w in self.wishes:
             w["status"] = "等待中"
         self._refresh_list()
         self._save()
-        opts = {
-            "url": self.url.get().strip(), "user_id": cred[0], "password": cred[1],
-            "wishes": [{"date": w["date"], "site": w["site"], "shift": w["shift"],
-                        "clinics": CLINIC_ORDERS[w["order"]]} for w in self.wishes],
-            "open_ts": open_ts, "offset": self.offset, "preload_sec": self.preload.get(),
-            "advance_ms": self.advance.get(), "retry_sec": self.retry_sec.get(),
-            "capture": self.capture.get(), "headless": False,
-        }
-        self.log(f"使用 ID：{cred[0]}（密碼 {len(cred[1])} 個字，不顯示、不存檔）")
-        del cred
-        self.log(f"共 {len(self.wishes)} 筆；" + ("排程中，請勿關閉視窗、勿讓電腦睡眠" if open_ts else "立即執行"))
-        self._launch(lambda b: b.run(), opts, fast=True)
+        self.stop = threading.Event()
+        for uid, pw, rows in groups:
+            opts = {
+                "url": self.url.get().strip(), "user_id": uid, "password": pw,
+                "wishes": [{"date": w["date"], "site": w["site"], "shift": w["shift"],
+                            "clinics": CLINIC_ORDERS[w["order"]]} for _, w in rows],
+                "open_ts": open_ts, "offset": self.offset, "preload_sec": self.preload.get(),
+                "retry_sec": self.retry_sec.get(), "capture": self.capture.get(), "headless": False,
+            }
+            self.log(f"{uid}：{len(rows)} 筆（密碼 {len(pw)} 個字，不顯示、不存檔）")
+            self._launch_one(uid, opts, [i for i, _ in rows])
+        self.log(f"共 {len(groups)} 個帳號、{len(self.wishes)} 筆；" +
+                 ("排程中，請勿關閉視窗、勿讓電腦睡眠" if open_ts else "立即執行"))
 
     def _test(self):
+        """測試：每個帳號各載入系統、檢查 ID 與清單，不送出任何預約。"""
         if not self._ensure_url():
             return messagebox.showwarning("提醒", "請先輸入系統網址")
-        """測試：載入系統、檢查 ID 與清單、讀原始碼，不送出任何預約。"""
         if not self.wishes:
-            return messagebox.showwarning("提醒", "清單是空的，請先加入要登記的班")
-        cred = self._get_cred(need_pw=False)
-        if not cred:
-            return
-        opts = {"url": self.url.get().strip(), "user_id": cred[0], "password": "",
-                "wishes": [{"date": w["date"], "site": w["site"], "shift": w["shift"],
-                            "clinics": CLINIC_ORDERS[w["order"]]} for w in self.wishes],
-                "dry_run": True, "capture": self.capture.get(), "headless": False, "keep_open": True}
+            return messagebox.showwarning("提醒", "清單是空的，請先輸入帳號再加入要登記的班")
+        self.stop = threading.Event()
         self.log("開始測試（不會送出預約）")
-        self._launch(lambda b: b.run(), opts, fast=True)
+        for uid, _, rows in self._per_account(dry_run=True):
+            opts = {"url": self.url.get().strip(), "user_id": uid, "password": "",
+                    "wishes": [{"date": w["date"], "site": w["site"], "shift": w["shift"],
+                                "clinics": CLINIC_ORDERS[w["order"]]} for _, w in rows],
+                    "dry_run": True, "capture": self.capture.get(), "headless": False, "keep_open": True}
+            self._launch_one(uid, opts, [i for i, _ in rows])
 
     def _capture_only(self):
         if not self._ensure_url():
             return
-        self.log("開啟網頁，請手動操作一輪（點日期、點班、輸入帳密）；結束按『停止』")
-        self._launch(lambda b: b.run_capture_only(), {"url": self.url.get().strip(), "user_id": "", "password": ""})
-
-    def _launch(self, fn, opts, fast=False):
         self.stop = threading.Event()
-        cls = reg_fast.FastBooker if fast else core.Booker
-        booker = cls(opts, self.log, self.stop, on_status=lambda i, t: self.q.put(("status", i, t)))
-        self.worker = threading.Thread(target=lambda: self._safe(fn, booker), daemon=True)
-        self.worker.start()
+        self.log("開啟網頁，請手動操作一輪（點日期、點班、輸入帳密）；結束按『停止』")
+        booker = core.Booker({"url": self.url.get().strip(), "user_id": "", "password": ""}, self.log, self.stop)
+        self._start_thread(lambda: booker.run_capture_only())
+
+    def _launch_one(self, uid, opts, index_map):
+        """一個帳號一個瀏覽器；狀態回寫到清單中對應的列。"""
+        log = lambda m, u=uid: self.log(f"[{u}] {m}")
+        on_status = lambda i, t, m=index_map: self.q.put(("status", m[i], t)) if 0 <= i < len(m) else None
+        booker = reg_fast.FastBooker(opts, log, self.stop, on_status=on_status)
+        self._start_thread(lambda: booker.run())
+
+    def _start_thread(self, fn):
+        t = threading.Thread(target=lambda: self._safe(fn), daemon=True)
+        self.workers.append(t)
+        t.start()
         self._running(True)
 
-    def _safe(self, fn, booker):
+    def _safe(self, fn):
         try:
-            fn(booker)
+            fn()
         except Exception as e:
             self.log(f"錯誤：{e}")
 

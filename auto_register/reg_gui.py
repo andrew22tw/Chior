@@ -109,6 +109,9 @@ class App(tk.Tk):
         self.advance = tk.IntVar(value=0)
         self.retry_sec = tk.IntVar(value=90)
         self.capture = tk.BooleanVar(value=True)
+        self.acc_id = tk.StringVar()           # 帳號密碼只在記憶體，不存檔
+        self.acc_pw = tk.StringVar()
+        self.acc_show = tk.BooleanVar(value=False)
 
         self._load()
         self._build()
@@ -155,6 +158,18 @@ class App(tk.Tk):
         ttk.Label(pref, text="診別一律 診1 → 診2 → 備援（額滿就換下一個）\n個別要 診2 先，選取該列後按「⇄ 診2先」",
                   foreground="gray", justify="left").pack(anchor="w", padx=4)
         ttk.Button(pref, text="➕ 加入清單（日期 × 院區 × 班別）", command=self._add).pack(fill="x", padx=4, pady=6)
+
+        # 帳號（主畫面直接輸入；不存檔）
+        acc = ttk.LabelFrame(left, text="帳號（本次有效，不會存檔）")
+        acc.pack(fill="x", **P)
+        ttk.Label(acc, text="員編 ID").grid(row=0, column=0, sticky="e", padx=4, pady=3)
+        ttk.Entry(acc, textvariable=self.acc_id, width=18).grid(row=0, column=1, sticky="w", pady=3)
+        ttk.Label(acc, text="密碼").grid(row=1, column=0, sticky="e", padx=4, pady=3)
+        self.pw_entry = ttk.Entry(acc, textvariable=self.acc_pw, show="●", width=18)
+        self.pw_entry.grid(row=1, column=1, sticky="w", pady=3)
+        ttk.Checkbutton(acc, text="顯示", variable=self.acc_show,
+                        command=lambda: self.pw_entry.config(show="" if self.acc_show.get() else "●")
+                        ).grid(row=1, column=2, sticky="w", padx=4)
 
         # ④ 時間
         tm = ttk.LabelFrame(left, text="④ 開放時間（國家標準時間）")
@@ -444,6 +459,16 @@ class App(tk.Tk):
         self.q.put(("log", f"[{t}] {msg}"))
 
     # ----------------------------------------------------------- 執行 ----
+    def _get_cred(self, need_pw=True):
+        """先用主畫面填的帳號；沒填才跳出視窗詢問。"""
+        uid, pw = self.acc_id.get().strip(), self.acc_pw.get()
+        if uid and (pw or not need_pw):
+            if pw != pw.strip():
+                if not messagebox.askyesno("提醒", "密碼前後有空白，確定要這樣送出嗎？"):
+                    return None
+            return (uid, pw)
+        return CredDialog(self).result
+
     def _start(self, scheduled):
         if not self._ensure_url():
             return messagebox.showwarning("提醒", "請先輸入系統網址")
@@ -459,7 +484,7 @@ class App(tk.Tk):
                 if not messagebox.askyesno("提醒", "開放時間已過，要立即執行嗎？"):
                     return
                 open_ts = None
-        cred = CredDialog(self).result
+        cred = self._get_cred()
         if not cred:
             return
         for w in self.wishes:
@@ -485,7 +510,7 @@ class App(tk.Tk):
         """測試：載入系統、檢查 ID 與清單、讀原始碼，不送出任何預約。"""
         if not self.wishes:
             return messagebox.showwarning("提醒", "清單是空的，請先加入要登記的班")
-        cred = CredDialog(self).result
+        cred = self._get_cred(need_pw=False)
         if not cred:
             return
         opts = {"url": self.url.get().strip(), "user_id": cred[0], "password": "",

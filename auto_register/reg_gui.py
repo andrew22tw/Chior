@@ -92,6 +92,8 @@ class App(tk.Tk):
         self.offset, self.offset_src = 0.0, "本機時間（尚未校時）"
         self.workers = []                     # 每個帳號一個執行緒
         self.creds = {}                       # 員編 -> 密碼，只在記憶體
+        self.acct_state = {}                  # 員編 -> 排程狀態
+        self.filter_uid = None                # 清單只顯示這個帳號（None＝全部）
         self.stop = threading.Event()
         self.row_items = []                   # 執行中：wish index -> tree item
 
@@ -197,8 +199,25 @@ class App(tk.Tk):
         self.countdown.pack(anchor="w", padx=6, pady=(0, 4))
 
         # ③ 清單
+        # 帳號總覽：每個帳號一列，看得到是否已列入排程；點一下只看他的班
+        af = ttk.LabelFrame(mid, text="帳號總覽（點一個帳號，下方只顯示他的預約目標）")
+        af.pack(fill="x", **P)
+        acols = ("acct", "n", "days", "state")
+        self.acct_tree = ttk.Treeview(af, columns=acols, show="headings", height=5, selectmode="browse")
+        for c, t, w in zip(acols, ("帳號", "筆數", "日期（依送出順序）", "排程狀態"), (70, 45, 330, 200)):
+            self.acct_tree.heading(c, text=t)
+            self.acct_tree.column(c, width=w, anchor="center" if c in ("acct", "n") else "w", stretch=(c == "days"))
+        self.acct_tree.pack(side="left", fill="x", expand=True)
+        self.acct_tree.bind("<<TreeviewSelect>>", self._on_acct_select)
+        ab = ttk.Frame(af)
+        ab.pack(side="left", fill="y", padx=4)
+        ttk.Button(ab, text="顯示全部", width=8, command=self._show_all).pack(pady=2)
+        b_del_acct = ttk.Button(ab, text="刪除帳號", width=8, command=self._del_account)
+        b_del_acct.pack(pady=2)
+
         lf = ttk.LabelFrame(mid, text="④ 願望清單（每人每天只能 1 班：同一天多筆＝備選，依順序）")
         lf.pack(fill="both", expand=True, **P)
+        self.list_frame = lf
         cols = ("acct", "date", "wd", "site", "shift", "status")
         self.tree = ttk.Treeview(lf, columns=cols, show="headings", height=12, selectmode="extended")
         for c, t, w in zip(cols, ("帳號", "日期", "星期", "院區", "班別", "結果"), (60, 50, 35, 50, 140, 210)):
@@ -218,6 +237,7 @@ class App(tk.Tk):
             b = ttk.Button(bt, text=txt, width=8, command=fn)
             b.pack(pady=2)
             self.edit_btns.append(b)
+        self.edit_btns.append(b_del_acct)
         self.count_lbl = ttk.Label(bt, foreground="gray")
         self.count_lbl.pack(pady=8)
 
@@ -373,11 +393,62 @@ class App(tk.Tk):
     def _refresh_list(self):
         self.tree.delete(*self.tree.get_children())
         for i, w in enumerate(self.wishes):
+            if self.filter_uid and w["uid"] != self.filter_uid:
+                continue
             d = w["date"]
             shift = w["shift"] + ("（診2先）" if w["order"] == SWAP_ORDER else "") + ("（備援最後）" if w.get("bl") else "")
             self.tree.insert("", "end", iid=str(i), values=(w["uid"], f"{d.month}/{d.day}", WEEK[d.weekday()], w["site"],
                                                             shift, w.get("status", "")))
+        self.list_frame.config(text=("④ 願望清單：只顯示 " + self.filter_uid + "（按「顯示全部」看所有帳號）")
+                               if self.filter_uid else "④ 願望清單（全部帳號；每人每天只能 1 班，同一天多筆＝備選）")
         self.count_lbl.config(text=f"共 {len(self.wishes)} 筆\n{len(self._accounts())} 個帳號")
+        self._refresh_accounts()
+
+    def _refresh_accounts(self):
+        sel = self.filter_uid
+        self.acct_tree.delete(*self.acct_tree.get_children())
+        for uid in self._accounts():
+            rows = [w for w in self.wishes if w["uid"] == uid]
+            days = []
+            for w in rows:
+                t = f"{w['date'].month}/{w['date'].day}"
+                if t not in days:
+                    days.append(t)
+            ok = sum(1 for w in rows if str(w.get("status", "")).startswith("✓"))
+            state = self.acct_state.get(uid, "未排程")
+            if ok:
+                state += f"｜成功 {ok} 筆"
+            self.acct_tree.insert("", "end", iid="acct_" + uid, values=(uid, len(rows), " → ".join(days), state))
+        if sel and self.acct_tree.exists("acct_" + sel):
+            self.acct_tree.selection_set("acct_" + sel)
+
+    def _on_acct_select(self, _e=None):
+        s = self.acct_tree.selection()
+        uid = s[0][5:] if s else None
+        if uid != self.filter_uid:
+            self.filter_uid = uid
+            self._refresh_list()
+            if uid:   # 帶出帳號，方便再幫他加班
+                self.acc_id.set(uid)
+                self.acc_pw.set(self.creds.get(uid, ""))
+
+    def _show_all(self):
+        self.filter_uid = None
+        self.acct_tree.selection_remove(*self.acct_tree.selection())
+        self._refresh_list()
+
+    def _del_account(self):
+        uid = self.filter_uid
+        if not uid:
+            return messagebox.showinfo("提示", "先在「帳號總覽」點選要刪除的帳號")
+        if not messagebox.askyesno("刪除帳號", f"刪除 {uid} 和他的全部預約目標？"):
+            return
+        self.wishes = [w for w in self.wishes if w["uid"] != uid]
+        self.creds.pop(uid, None)
+        self.acct_state.pop(uid, None)
+        self.filter_uid = None
+        self._refresh_list()
+        self._draw_calendar()
 
     def _accounts(self):
         """清單中出現的帳號（依第一次出現的順序）。"""
@@ -443,6 +514,8 @@ class App(tk.Tk):
         if self.wishes and messagebox.askyesno("清空", "確定清空整個清單？"):
             self.wishes = []
             self.creds.clear()
+            self.acct_state.clear()
+            self.filter_uid = None
             self._refresh_list()
             self._draw_calendar()
             self._save()
@@ -478,8 +551,13 @@ class App(tk.Tk):
                     self.wishes[i]["status"] = text
                     if self.tree.exists(str(i)):
                         self.tree.set(str(i), "status", text)
+                    self._refresh_accounts()
         if self.workers and not any(t.is_alive() for t in self.workers):
             self.workers = []
+            for u in list(self.acct_state):
+                if not self.acct_state[u].startswith("已結束"):
+                    self.acct_state[u] = "已結束"
+            self._refresh_accounts()
             self._running(False)
         self.after(100, self._tick)
 
@@ -562,7 +640,9 @@ class App(tk.Tk):
                 "retry_sec": self.retry_sec.get(), "capture": self.capture.get(), "headless": False,
             }
             self.log(f"{uid}：{len(rows)} 筆（密碼 {len(pw)} 個字，不顯示、不存檔）")
+            self.acct_state[uid] = (f"✅ 已排程：{self.open_time.get().strip()[5:16]} 送出" if open_ts else "▶ 立即執行中")
             self._launch_one(uid, opts, idx)
+        self._refresh_accounts()
         self.log(f"共 {len(groups)} 個帳號、{len(self.wishes)} 筆；" +
                  ("排程中，請勿關閉視窗、勿讓電腦睡眠" if open_ts else "立即執行"))
 
@@ -575,11 +655,13 @@ class App(tk.Tk):
         self.stop = threading.Event()
         self.log("開始測試（不會送出預約）")
         for uid, _, rows in self._per_account(dry_run=True):
+            self.acct_state[uid] = "🧪 測試中（不送出）"
             wishes, idx = self._expand(rows)
             opts = {"url": self.url.get().strip(), "user_id": uid, "password": "",
                     "wishes": wishes, "keep_order": self.keep_order.get(),
                     "dry_run": True, "capture": self.capture.get(), "headless": False, "keep_open": True}
             self._launch_one(uid, opts, idx)
+        self._refresh_accounts()
 
     def _capture_only(self):
         if not self._ensure_url():

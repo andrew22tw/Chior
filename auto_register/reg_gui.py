@@ -643,13 +643,43 @@ class App(tk.Tk):
             for u in list(self.acct_state):
                 if not self.acct_state[u].startswith("已結束"):
                     self.acct_state[u] = "已結束"
+            if self.wishes and any(w.get("status") for w in self.wishes):
+                self._write_summary()
             self._refresh_accounts()
             self._running(False)
         self.after(100, self._tick)
 
     def log(self, msg):
         t = dt.datetime.fromtimestamp(time.time() + self.offset).strftime("%H:%M:%S.%f")[:-3]
-        self.q.put(("log", f"[{t}] {msg}"))
+        line = f"[{t}] {msg}"
+        self.q.put(("log", line))
+        # 同時寫進 logs/ 的紀錄檔，之後可拿來改進程式（不含密碼）
+        try:
+            if not getattr(self, "log_path", None):
+                d = HERE / "logs"
+                d.mkdir(exist_ok=True)
+                self.log_path = d / (dt.datetime.now().strftime("%Y%m%d_%H%M%S") + "_執行紀錄.log")
+            with open(self.log_path, "a", encoding="utf-8") as fp:
+                fp.write(dt.datetime.now().strftime("%Y-%m-%d ") + line + "\n")
+        except Exception:
+            pass
+
+    def _write_summary(self):
+        """執行結束後存一份結果總表（CSV，Excel 可開）。"""
+        try:
+            import csv
+            d = HERE / "logs"
+            d.mkdir(exist_ok=True)
+            f = d / (dt.datetime.now().strftime("%Y%m%d_%H%M%S") + "_結果總表.csv")
+            with open(f, "w", encoding="utf-8-sig", newline="") as fp:
+                wr = csv.writer(fp)
+                wr.writerow(["帳號", "日期", "院區", "班別", "診別順序", "結果"])
+                for w in self.wishes:
+                    wr.writerow([w["uid"], w["date"].isoformat(), w["site"], w["shift"],
+                                 "→".join(self._clinics(w)), w.get("status", "")])
+            self.log(f"結果總表已存：logs/{f.name}")
+        except Exception as e:
+            self.log(f"（結果總表存檔失敗：{e}）")
 
     # ----------------------------------------------------------- 執行 ----
     def _expand(self, rows):

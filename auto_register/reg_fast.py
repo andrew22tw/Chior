@@ -326,7 +326,10 @@ class FastBooker:
                         raise core.Stopped()
                 if open_ts:
                     # 不提早：準時在標準時間送出
-                    core.wait_until(open_ts, off, self.stop, self.log, "距離開放 ")
+                    margin = o.get("safety_sec", core.SYNC_UNCERTAINTY)
+                    if margin > 0.001:
+                        self.log(f"校時誤差約 {margin*1000:.0f} ms，晚 {margin*1000:.0f} ms 送出以確保不提早")
+                    core.wait_until(open_ts + margin, off, self.stop, self.log, "距離開放 ")
                 now = dt.datetime.fromtimestamp(time.time() + off).strftime("%H:%M:%S.%f")[:-3]
                 self.log(f"[標準時間 {now}] 同時送出 {len(plan)} 天：" + "、".join(x["date"][5:] for x in plan))
                 t0 = time.time()

@@ -116,8 +116,13 @@ def _http_offset(url="https://www.google.com", samples=8):
     return (lo + hi) / 2, max(hi - lo, last) / 2
 
 
+# 校時誤差（秒）。送出時會晚這麼多才送，確保「絕不提早」。
+SYNC_UNCERTAINTY = 0.0
+
+
 def sync_time(log=print, samples=4):
-    """回傳 (offset, 來源說明)。"""
+    """回傳 (offset, 來源說明)。同時更新 SYNC_UNCERTAINTY。"""
+    global SYNC_UNCERTAINTY
     for srv in NTP_SERVERS:
         results = []
         for _ in range(samples):
@@ -130,6 +135,7 @@ def sync_time(log=print, samples=4):
             best = results[: max(1, len(results) // 2 + 1)]
             off = statistics.median(r[0] for r in best)
             delay = best[0][1]
+            SYNC_UNCERTAINTY = max(0.0, delay / 2)
             msg = f"{srv}（NTP），本機時差 {off*1000:+.0f} ms，網路延遲 {delay*1000:.0f} ms"
             log(f"校時成功：{msg}")
             return off, msg
@@ -137,6 +143,7 @@ def sync_time(log=print, samples=4):
     for url in ("https://script.google.com", "https://www.google.com"):
         try:
             off, delay = _http_offset(url)
+            SYNC_UNCERTAINTY = max(0.0, delay)
             msg = f"{url.split('//')[1]} HTTP 時間（誤差約 ±{delay*1000:.0f} ms），本機時差 {off*1000:+.0f} ms"
             log(f"NTP 無法連線，改用 {msg}")
             return off, msg

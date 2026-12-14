@@ -41,7 +41,19 @@ if not a.now and not a.dry_run:
     t = dt.datetime.strptime(a.open_time or data["open_time"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=tw)
     open_ts = t.timestamp()
 
-log = lambda m: print(f"[{dt.datetime.now().strftime('%H:%M:%S.%f')[:-3]}] {m}", flush=True)
+_logdir = core.app_dir() / "logs"
+_logdir.mkdir(exist_ok=True)
+_logfile = _logdir / f"{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uid}_執行紀錄.log"
+
+
+def log(m):
+    line = f"[{dt.datetime.now().strftime('%H:%M:%S.%f')[:-3]}] {m}"
+    print(line, flush=True)
+    try:
+        with open(_logfile, "a", encoding="utf-8") as fp:
+            fp.write(line + "\n")
+    except Exception:
+        pass
 offset, src = core.sync_time(log)
 log(f"ID：{uid}；{len(wishes)} 筆；開放時間 {'立即' if open_ts is None else data.get('open_time')}")
 url = a.url or os.environ.get("REG_URL") or data.get("url") or ""

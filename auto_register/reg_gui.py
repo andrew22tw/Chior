@@ -227,20 +227,8 @@ class App(tk.Tk):
         mid = ttk.Frame(self)
         mid.pack(side="left", fill="both", expand=True, **P)
 
-        # ① 帳號（先輸入帳號，再幫這個帳號選班）
-        acc = ttk.LabelFrame(left, text="① 帳號（先輸入，再幫他選班；不會存檔）")
-        acc.pack(fill="x", **P)
-        ttk.Label(acc, text="員編 ID").grid(row=0, column=0, sticky="e", padx=4, pady=3)
-        ttk.Entry(acc, textvariable=self.acc_id, width=18).grid(row=0, column=1, sticky="w", pady=3)
-        ttk.Label(acc, text="密碼").grid(row=1, column=0, sticky="e", padx=4, pady=3)
-        self.pw_entry = ttk.Entry(acc, textvariable=self.acc_pw, show="●", width=18)
-        self.pw_entry.grid(row=1, column=1, sticky="w", pady=3)
-        ttk.Checkbutton(acc, text="顯示", variable=self.acc_show,
-                        command=lambda: self.pw_entry.config(show="" if self.acc_show.get() else "●")
-                        ).grid(row=1, column=2, sticky="w", padx=4)
-
-        # ② 月曆
-        cal = ttk.LabelFrame(left, text="② 點選日期（可多選）")
+        # ① 月曆
+        cal = ttk.LabelFrame(left, text="① 點選日期（可多選）")
         cal.pack(fill="x", **P)
         top = ttk.Frame(cal)
         top.pack(fill="x")
@@ -256,8 +244,8 @@ class App(tk.Tk):
                         ("平日", lambda d: d.weekday() < 5), ("清除", lambda d: False)]:
             ttk.Button(qk, text=txt, width=6, command=lambda fn=fn: self._quick(fn)).pack(side="left", padx=2)
 
-        # ③ 班
-        pref = ttk.LabelFrame(left, text="③ 選班")
+        # ② 班
+        pref = ttk.LabelFrame(left, text="② 選班（院區、班別、診1／診2）")
         pref.pack(fill="x", **P)
         for title, vs in (("院區", self.site_vars), ("班別", self.shift_vars)):
             r = ttk.Frame(pref)
@@ -272,10 +260,23 @@ class App(tk.Tk):
                      width=24).pack(side="left")
         ttk.Checkbutton(pref, text="備援放最後（同一天先試完各院區的診1、診2，最後才備援）",
                         variable=self.backup_last).pack(anchor="w", padx=4)
-        ttk.Button(pref, text="➕ 加入這個帳號的清單", command=self._add).pack(fill="x", padx=4, pady=6)
+
+        # ③ 帳號（和系統一樣：選好班之後才輸入帳號密碼）
+        acc = ttk.LabelFrame(left, text="③ 輸入帳號密碼（不會存檔）")
+        acc.pack(fill="x", **P)
+        ttk.Label(acc, text="員編 ID").grid(row=0, column=0, sticky="e", padx=4, pady=3)
+        ttk.Entry(acc, textvariable=self.acc_id, width=18).grid(row=0, column=1, sticky="w", pady=3)
+        ttk.Label(acc, text="密碼").grid(row=1, column=0, sticky="e", padx=4, pady=3)
+        self.pw_entry = ttk.Entry(acc, textvariable=self.acc_pw, show="●", width=18)
+        self.pw_entry.grid(row=1, column=1, sticky="w", pady=3)
+        ttk.Checkbutton(acc, text="顯示", variable=self.acc_show,
+                        command=lambda: self.pw_entry.config(show="" if self.acc_show.get() else "●")
+                        ).grid(row=1, column=2, sticky="w", padx=4)
+        ttk.Button(acc, text="➕ 加入清單（日期＋班＋這個帳號）", style="Accent.TButton",
+                   command=self._add).grid(row=2, column=0, columnspan=3, sticky="we", padx=4, pady=(6, 2))
 
         # ④ 時間
-        tm = ttk.LabelFrame(left, text="⑤ 開放時間（國家標準時間）")
+        tm = ttk.LabelFrame(left, text="④ 開放時間（國家標準時間）")
         tm.pack(fill="x", **P)
         self.clock = ttk.Label(tm, font=("Consolas", 15, "bold"))
         self.clock.pack(anchor="w", padx=6)
@@ -323,8 +324,8 @@ class App(tk.Tk):
         # 願望清單 與 執行紀錄 放在同一組分頁，節省畫面空間（筆電 768 高度也放得下）
         self.nb = ttk.Notebook(mid)
         self.nb.pack(fill="both", expand=True, **P)
-        lf = ttk.LabelFrame(self.nb, text="④ 願望清單（每人每天只能 1 班：同一天多筆＝備選，依順序）")
-        self.nb.add(lf, text="  ④ 願望清單  ")
+        lf = ttk.LabelFrame(self.nb, text="願望清單（每人每天只能 1 班：同一天多筆＝備選，依順序）")
+        self.nb.add(lf, text="  願望清單  ")
         self.list_frame = lf
         cols = ("acct", "date", "wd", "site", "shift", "status")
         self.tree = ttk.Treeview(lf, columns=cols, show="headings", height=7, selectmode="extended")
@@ -478,7 +479,7 @@ class App(tk.Tk):
     def _add(self):
         uid, pw = self.acc_id.get().strip(), self.acc_pw.get()
         if not uid or not pw:
-            return messagebox.showwarning("提醒", "請先在「① 帳號」輸入員編和密碼，再幫這個帳號選班")
+            return messagebox.showwarning("提醒", "選好日期和班之後，請在「③ 輸入帳號密碼」填員編和密碼，再按「加入清單」")
         if pw != pw.strip() and not messagebox.askyesno("提醒", "密碼前後有空白，確定嗎？"):
             return
         sites = [k for k, v in self.site_vars.items() if v.get()]
@@ -517,8 +518,8 @@ class App(tk.Tk):
             self.tree.insert("", "end", iid=str(i), values=(w["uid"], f"{d.month}/{d.day}", WEEK[d.weekday()], w["site"],
                                                             shift, w.get("status", "")),
                              tags=(self._status_tag(w.get("status", "")), "odd" if i % 2 else "even"))
-        self.list_frame.config(text=("④ 願望清單：只顯示 " + self.filter_uid + "（按「顯示全部」看所有帳號）")
-                               if self.filter_uid else "④ 願望清單（全部帳號；每人每天只能 1 班，同一天多筆＝備選）")
+        self.list_frame.config(text=("願望清單：只顯示 " + self.filter_uid + "（按「顯示全部」看所有帳號）")
+                               if self.filter_uid else "願望清單（全部帳號；每人每天只能 1 班，同一天多筆＝備選）")
         self.count_lbl.config(text=f"共 {len(self.wishes)} 筆\n{len(self._accounts())} 個帳號")
         self._refresh_accounts()
 
@@ -562,7 +563,7 @@ class App(tk.Tk):
                 seq = " → ".join(f"{c['location']}{c['shift'][0]}{c['clinic']}" for c in d["cands"])
                 self.preview.insert("end", f"  {d['date'][5:].replace('-', '/')}：{seq}\n")
         if not uids:
-            self.preview.insert("end", "（先在 ① 輸入帳號，再加入要登記的班）")
+            self.preview.insert("end", "（① 點日期 → ② 選班 → ③ 輸入帳號密碼 → 加入清單）")
         self.preview.config(state="disabled")
 
     def _on_acct_select(self, _e=None):

@@ -270,6 +270,14 @@ class FastBooker:
         from playwright.sync_api import sync_playwright
         o = self.o
         plan = build_plan(o["wishes"], o.get("keep_order", False))
+        # 排程時先等到「開放前 preload 秒」才開瀏覽器，避免空白視窗掛好幾個小時
+        open_ts, off = o.get("open_ts"), o.get("offset", 0.0)
+        if open_ts:
+            try:
+                core.wait_until(open_ts - o.get("preload_sec", 30), off, self.stop, self.log, "距離開啟瀏覽器 ")
+            except core.Stopped:
+                self.log("已停止")
+                return
         with sync_playwright() as p:
             browser = core.launch_browser(p, o.get("headless", False), o.get("chrome_path"))
             ctx = browser.new_context()
@@ -282,9 +290,6 @@ class FastBooker:
             self.page.on("request", cap._on_request)
             self.page.on("response", cap._on_response)
             try:
-                open_ts, off = o.get("open_ts"), o.get("offset", 0.0)
-                if open_ts:
-                    core.wait_until(open_ts - o.get("preload_sec", 30), off, self.stop, self.log, "距離預先載入 ")
                 self.log("載入系統網頁…")
                 t = time.time()
                 self.page.goto(o["url"], wait_until="domcontentloaded", timeout=60000)

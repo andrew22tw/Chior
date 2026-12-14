@@ -39,7 +39,7 @@ async ({plan, uid, pw, retryMs, deadline, seq}) => {
     if (String(b.empId).toUpperCase() === String(uid).toUpperCase()) myDays.set(b.date, [b.location, b.shift, b.clinicType || '診1']);
   });
   (async () => { while (!allDone && !stopAll) {
-      const r = await call('getInitialData'); if (r.ok) absorb(r.r); await sleep(3000); } })();
+      const r = await call('getInitialData'); if (r.ok) absorb(r.r); await sleep(r.ok ? 50 : 500); } })();
   const one = async (day) => {
     for (const c of day.cands) {
       let netTries = 0;

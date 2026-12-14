@@ -144,7 +144,7 @@ class DirectBooker(reg_fast.FastBooker):
                     self._absorb(data)
             except Exception:
                 pass
-            done.wait(3.0)
+            done.wait(max(0.0, self.o.get("refresh_sec", 0.0)) or 0.05)
 
     def _dry_data(self, data):
         uid = str(self.o["user_id"]).upper()

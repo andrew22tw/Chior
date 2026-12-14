@@ -301,6 +301,24 @@ class FastBooker:
                     self.dry_run(frame)
                     self._show(frame, min(w["date"] for w in o["wishes"]).isoformat() if o["wishes"] else None)
                     raise core.Stopped()
+                # 開放前先查這個帳號已有的預約：同一天已經有，就跳過那一天（系統一人一天只收一班）
+                try:
+                    pre = frame.evaluate(MY_BOOKINGS_JS, o["user_id"])
+                except Exception:
+                    pre = None
+                if isinstance(pre, list):
+                    booked = {b[0]: b for b in pre}
+                    skip = [d for d in plan if d["date"] in booked]
+                    for d in skip:
+                        b = booked[d["date"]]
+                        self.log(f"- {d['date'][5:]} 已有預約（{b[1]} {b[2]} {b[3]}），跳過這一天")
+                        for c in d["cands"]:
+                            self.result[c["idx"]] = "skip"
+                            self.on_status(c["idx"], f"- 已有預約：{b[1]} {b[2]} {b[3]}，跳過")
+                    plan = [d for d in plan if d["date"] not in booked]
+                    if not plan:
+                        self.log("清單上的日期都已有預約，不需要送出")
+                        raise core.Stopped()
                 if open_ts:
                     # 不提早：準時在標準時間送出
                     core.wait_until(open_ts, off, self.stop, self.log, "距離開放 ")

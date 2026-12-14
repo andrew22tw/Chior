@@ -30,6 +30,17 @@ CLINIC_ORDERS = {
     "診2→診1→備援": ["診2", "診1", "備援"],     # 有時候互換
 }
 DEFAULT_ORDER = "診1→診2→備援"
+# 加入清單時可選的診別（決定這一列要試哪些診別、順序）
+CLINIC_MODES = {
+    "診1→診2→備援": ["診1", "診2", "備援"],
+    "診2→診1→備援": ["診2", "診1", "備援"],
+    "只要診1": ["診1"],
+    "只要診2": ["診2"],
+    "診1→診2（不要備援）": ["診1", "診2"],
+    "診2→診1（不要備援）": ["診2", "診1"],
+    "只要備援": ["備援"],
+    "奇數日診1先／偶數日診2先": "ODDEVEN",
+}
 SWAP_ORDER = "診2→診1→備援"
 
 
@@ -86,8 +97,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("預班自動登記")
-        self.geometry("1120x760")
-        self.minsize(1000, 680)
+        self.geometry("1200x900")
+        self.minsize(1060, 760)
         self.q = queue.Queue()
         self.offset, self.offset_src = 0.0, "本機時間（尚未校時）"
         self.workers = []                     # 每個帳號一個執行緒
@@ -107,6 +118,7 @@ class App(tk.Tk):
         self.site_vars = {s: tk.BooleanVar(value=(s == core.SITES[0])) for s in core.SITES}
         self.shift_vars = {s: tk.BooleanVar(value=(s == "白班")) for s in core.SHIFTS}
         self.backup_last = tk.BooleanVar(value=False)   # 加入時套用到那一列（依帳號各自設定）
+        self.clinic_mode = tk.StringVar(value="診1→診2→備援")
         self.keep_order = tk.BooleanVar(value=True)     # 照清單順序送出
         self.url = tk.StringVar(value=core.DEFAULT_URL)
         self.open_time = tk.StringVar(value=f"{prev.year}-{prev.month:02d}-14 09:00:00")
@@ -172,6 +184,11 @@ class App(tk.Tk):
             ttk.Label(r, text=title, width=5).pack(side="left")
             for k, v in vs.items():
                 ttk.Checkbutton(r, text=k, variable=v).pack(side="left", padx=3)
+        r = ttk.Frame(pref)
+        r.pack(fill="x", pady=2)
+        ttk.Label(r, text="診別", width=5).pack(side="left")
+        ttk.Combobox(r, textvariable=self.clinic_mode, values=list(CLINIC_MODES), state="readonly",
+                     width=24).pack(side="left")
         ttk.Checkbutton(pref, text="備援放最後（同一天先試完各院區的診1、診2，最後才備援）",
                         variable=self.backup_last).pack(anchor="w", padx=4)
         ttk.Label(pref, text="診別一律 診1 → 診2 → 備援（額滿就換下一個）\n個別要 診2 先，選取該列後按「⇄ 診2先」",
@@ -203,7 +220,7 @@ class App(tk.Tk):
         af = ttk.LabelFrame(mid, text="帳號總覽（點一個帳號，下方只顯示他的預約目標）")
         af.pack(fill="x", **P)
         acols = ("acct", "n", "days", "state")
-        self.acct_tree = ttk.Treeview(af, columns=acols, show="headings", height=5, selectmode="browse")
+        self.acct_tree = ttk.Treeview(af, columns=acols, show="headings", height=4, selectmode="browse")
         for c, t, w in zip(acols, ("帳號", "筆數", "日期（依送出順序）", "排程狀態"), (70, 45, 330, 200)):
             self.acct_tree.heading(c, text=t)
             self.acct_tree.column(c, width=w, anchor="center" if c in ("acct", "n") else "w", stretch=(c == "days"))
@@ -215,11 +232,20 @@ class App(tk.Tk):
         b_del_acct = ttk.Button(ab, text="刪除帳號", width=8, command=self._del_account)
         b_del_acct.pack(pady=2)
 
+        pv = ttk.LabelFrame(mid, text="送出順序預覽（每天由左到右依序嘗試；同一帳號同一天已有預約會自動跳過）")
+        pv.pack(fill="x", **P)
+        self.preview = tk.Text(pv, height=6, wrap="none", font=("Consolas", 10))
+        self.preview.tag_configure("acct", foreground="#1f6f8b", font=("Consolas", 10, "bold"))
+        psb = ttk.Scrollbar(pv, command=self.preview.yview)
+        self.preview.configure(yscrollcommand=psb.set)
+        self.preview.pack(side="left", fill="x", expand=True)
+        psb.pack(side="right", fill="y")
+
         lf = ttk.LabelFrame(mid, text="④ 願望清單（每人每天只能 1 班：同一天多筆＝備選，依順序）")
         lf.pack(fill="both", expand=True, **P)
         self.list_frame = lf
         cols = ("acct", "date", "wd", "site", "shift", "status")
-        self.tree = ttk.Treeview(lf, columns=cols, show="headings", height=12, selectmode="extended")
+        self.tree = ttk.Treeview(lf, columns=cols, show="headings", height=7, selectmode="extended")
         for c, t, w in zip(cols, ("帳號", "日期", "星期", "院區", "班別", "結果"), (60, 50, 35, 50, 140, 210)):
             self.tree.heading(c, text=t)
             self.tree.column(c, width=w, anchor="w" if c == "status" else "center", stretch=(c == "status"))
@@ -268,7 +294,7 @@ class App(tk.Tk):
 
         logf = ttk.LabelFrame(mid, text="執行紀錄")
         logf.pack(fill="both", expand=True, **P)
-        self.log_txt = tk.Text(logf, height=10, wrap="word", font=("Consolas", 10))
+        self.log_txt = tk.Text(logf, height=6, wrap="word", font=("Consolas", 10))
         sb2 = ttk.Scrollbar(logf, command=self.log_txt.yview)
         self.log_txt.configure(yscrollcommand=sb2.set)
         self.log_txt.pack(side="left", fill="both", expand=True)
@@ -375,13 +401,17 @@ class App(tk.Tk):
         if not sites or not shifts:
             return messagebox.showwarning("提醒", "院區、班別至少各勾一個")
         self.creds[uid] = pw
-        have = {(w["uid"], w["date"], w["site"], w["shift"]) for w in self.wishes}
+        have = {(w["uid"], w["date"], w["site"], w["shift"], tuple(self._clinics(w))) for w in self.wishes}
         n = 0
         for d in sorted(self.picked):
             for s in sites:
                 for h in shifts:
-                    if (uid, d, s, h) not in have:
+                    m = CLINIC_MODES[self.clinic_mode.get()]
+                    if m == "ODDEVEN":
+                        m = ["診1", "診2", "備援"] if d.day % 2 else ["診2", "診1", "備援"]
+                    if (uid, d, s, h, tuple(m)) not in have:
                         self.wishes.append({"uid": uid, "date": d, "site": s, "shift": h, "order": DEFAULT_ORDER,
+                                            "clinics": list(m),
                                             "bl": self.backup_last.get()})
                         n += 1
         self.picked.clear()
@@ -396,7 +426,7 @@ class App(tk.Tk):
             if self.filter_uid and w["uid"] != self.filter_uid:
                 continue
             d = w["date"]
-            shift = w["shift"] + ("（診2先）" if w["order"] == SWAP_ORDER else "") + ("（備援最後）" if w.get("bl") else "")
+            shift = w["shift"] + "｜" + "→".join(self._clinics(w)) + ("（備援最後）" if w.get("bl") else "")
             self.tree.insert("", "end", iid=str(i), values=(w["uid"], f"{d.month}/{d.day}", WEEK[d.weekday()], w["site"],
                                                             shift, w.get("status", "")))
         self.list_frame.config(text=("④ 願望清單：只顯示 " + self.filter_uid + "（按「顯示全部」看所有帳號）")
@@ -405,6 +435,8 @@ class App(tk.Tk):
         self._refresh_accounts()
 
     def _refresh_accounts(self):
+        if hasattr(self, "preview"):
+            self._refresh_preview()
         sel = self.filter_uid
         self.acct_tree.delete(*self.acct_tree.get_children())
         for uid in self._accounts():
@@ -421,6 +453,29 @@ class App(tk.Tk):
             self.acct_tree.insert("", "end", iid="acct_" + uid, values=(uid, len(rows), " → ".join(days), state))
         if sel and self.acct_tree.exists("acct_" + sel):
             self.acct_tree.selection_set("acct_" + sel)
+
+    @staticmethod
+    def _clinics(w):
+        return w.get("clinics") or CLINIC_ORDERS[w["order"]]
+
+    def _refresh_preview(self):
+        """右側預覽：選取的帳號每天依序會試哪些格子（和實際送出完全相同）。"""
+        self.preview.config(state="normal")
+        self.preview.delete("1.0", "end")
+        uids = [self.filter_uid] if self.filter_uid else self._accounts()
+        for uid in uids:
+            rows = [(i, w) for i, w in enumerate(self.wishes) if w["uid"] == uid]
+            if not rows:
+                continue
+            wishes, _ = self._expand(rows)
+            plan = reg_fast.build_plan(wishes, self.keep_order.get())
+            self.preview.insert("end", f"【{uid}】{self.acct_state.get(uid, '未排程')}\n", "acct")
+            for d in plan:
+                seq = " → ".join(f"{c['location']}{c['shift'][0]}{c['clinic']}" for c in d["cands"])
+                self.preview.insert("end", f"  {d['date'][5:].replace('-', '/')}：{seq}\n")
+        if not uids:
+            self.preview.insert("end", "（先在 ① 輸入帳號，再加入要登記的班）")
+        self.preview.config(state="disabled")
 
     def _on_acct_select(self, _e=None):
         s = self.acct_tree.selection()
@@ -486,7 +541,8 @@ class App(tk.Tk):
             return messagebox.showinfo("提示", "先選取清單中的列（可多選），再按「⇄ 診2先」切換")
         for i in sel:
             w = self.wishes[i]
-            w["order"] = DEFAULT_ORDER if w["order"] == SWAP_ORDER else SWAP_ORDER
+            cl = self._clinics(w)
+            w["clinics"] = ["診2" if c == "診1" else "診1" if c == "診2" else c for c in cl]
         self._refresh_list()
         self.tree.selection_set([str(i) for i in sel])
         self._save()
@@ -497,7 +553,7 @@ class App(tk.Tk):
             return messagebox.showwarning("提醒", "清單是空的")
         data = {"url": self.url.get().strip(), "open_time": self.open_time.get().strip(),
                 "wishes": [{"account": w["uid"], "date": w["date"].isoformat(), "site": w["site"], "shift": w["shift"],
-                            "clinics": CLINIC_ORDERS[w["order"]]} for w in self.wishes]}
+                            "clinics": self._clinics(w)} for w in self.wishes]}
         out = HERE / "wishes.json"
         out.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         messagebox.showinfo("已匯出", f"已存成 {out}\n（不含帳號密碼）\n把內容貼給 Claude 即可在雲端執行。")
@@ -581,7 +637,7 @@ class App(tk.Tk):
             last = any(w.get("bl") for _, w in items)
             tail = []
             for gi, w in items:
-                cl = CLINIC_ORDERS[w["order"]]
+                cl = self._clinics(w)
                 main = [c for c in cl if c != "備援"] if last else cl
                 if main:
                     out.append({"date": d, "site": w["site"], "shift": w["shift"], "clinics": main})

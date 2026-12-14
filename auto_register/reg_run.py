@@ -19,10 +19,13 @@ from pathlib import Path
 
 import reg_core as core
 import reg_fast
+import reg_direct
 
 ap = argparse.ArgumentParser()
 ap.add_argument("wishes")
 ap.add_argument("--now", action="store_true", help="立即送出，不等開放時間")
+ap.add_argument("--mode", choices=["browser", "direct"], default="browser",
+                help="browser＝開瀏覽器從系統網頁送出（預設）；direct＝不開瀏覽器，直接送出相同請求")
 ap.add_argument("--url", help="系統網址（也可用環境變數 REG_URL 或 wishes.json 的 url）")
 ap.add_argument("--dry-run", action="store_true", help="測試：載入系統、檢查清單與 ID，不送出任何預約")
 ap.add_argument("--open-time", help="覆寫開放時間，例如 2026-11-14 09:00:00（台灣時間）")
@@ -59,7 +62,7 @@ log(f"ID：{uid}；{len(wishes)} 筆；開放時間 {'立即' if open_ts is None
 url = a.url or os.environ.get("REG_URL") or data.get("url") or ""
 if not url:
     sys.exit("請提供系統網址：--url、環境變數 REG_URL，或 wishes.json 的 url")
-reg_fast.FastBooker({"url": url, "user_id": uid, "password": pw,
+(reg_direct.DirectBooker if a.mode == "direct" else reg_fast.FastBooker)({"url": url, "user_id": uid, "password": pw,
                      "wishes": wishes, "keep_order": bool(data.get("keep_order")), "open_ts": open_ts, "offset": offset, "preload_sec": 40,
                      "retry_sec": 120, "capture": True, "headless": True, "keep_open": False,
                      "chrome_path": a.chrome, "dry_run": a.dry_run}, log=log).run()

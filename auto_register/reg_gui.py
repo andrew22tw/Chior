@@ -20,11 +20,14 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import check_settings
 import reg_core as core
+import reg_direct
 import reg_fast
 
 HERE = core.app_dir()
 SAVE = HERE / "gui_settings.json"     # 只存清單與時間設定，不存 ID / 密碼
 WEEK = "一二三四五六日"
+APP_NAME = "預班自動登記 Pro"
+APP_VERSION = "v2.0"
 CLINIC_ORDERS = {
     "診1→診2→備援": ["診1", "診2", "備援"],     # 預設
     "診2→診1→備援": ["診2", "診1", "備援"],     # 有時候互換
@@ -96,9 +99,9 @@ class CredDialog(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("預班自動登記")
-        self.geometry("1200x900")
-        self.minsize(1060, 760)
+        self.title(f"{APP_NAME} {APP_VERSION}")
+        self.geometry("1240x860")
+        self.minsize(1100, 700)
         self.q = queue.Queue()
         self.offset, self.offset_src = 0.0, "本機時間（尚未校時）"
         self.workers = []                     # 每個帳號一個執行緒
@@ -126,11 +129,13 @@ class App(tk.Tk):
         self.advance = tk.IntVar(value=0)
         self.retry_sec = tk.IntVar(value=90)
         self.capture = tk.BooleanVar(value=True)
+        self.mode = tk.StringVar(value="browser")       # browser＝瀏覽器模式；direct＝直接連線模式
         self.acc_id = tk.StringVar()           # 帳號密碼只在記憶體，不存檔
         self.acc_pw = tk.StringVar()
         self.acc_show = tk.BooleanVar(value=False)
 
         self._load()
+        self._apply_theme()
         self._build()
         self._draw_calendar()
         self._refresh_list()
@@ -139,8 +144,84 @@ class App(tk.Tk):
         self.after(600, self._read_system)
 
     # ================================================================ UI ====
+    def _apply_theme(self):
+        """商業軟體風格：淺色底、白色卡片、藍色主按鈕、紅色停止鈕、表格斑馬紋。"""
+        import tkinter.font as tkfont
+        st = ttk.Style(self)
+        try:
+            st.theme_use("clam")
+        except Exception:
+            pass
+        fam = next((f for f in ("Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans CJK TC",
+                                "Noto Sans TC") if f in tkfont.families()), None)
+        for name in ("TkDefaultFont", "TkTextFont", "TkHeadingFont", "TkMenuFont"):
+            try:
+                f = tkfont.nametofont(name)
+                f.configure(size=10, **({"family": fam} if fam else {}))
+            except Exception:
+                pass
+        C = self.C = {"bg": "#f4f6fb", "card": "#ffffff", "line": "#dfe4ee", "text": "#1f2937", "muted": "#6b7280",
+                      "primary": "#2563eb", "primary_dk": "#1d4ed8", "ok": "#15803d", "bad": "#b91c1c",
+                      "warn": "#b45309", "header": "#0f172a"}
+        self.configure(background=C["bg"])
+        st.configure(".", background=C["bg"], foreground=C["text"])
+        st.configure("TFrame", background=C["card"])
+        st.configure("TLabel", background=C["card"])
+        st.configure("TRadiobutton", background=C["card"])
+        st.configure("TCheckbutton", background=C["card"])
+        st.configure("TLabelframe", background=C["card"], bordercolor=C["line"], relief="solid", borderwidth=1)
+        st.configure("TLabelframe.Label", background=C["card"], foreground=C["primary_dk"],
+                     font=(fam or "", 10, "bold"))
+        for w in ("TLabelframe",):
+            st.configure(w, padding=6)
+        st.configure("Card.TLabel", background=C["card"])
+        st.configure("TButton", padding=(10, 5))
+        st.configure("Accent.TButton", background=C["primary"], foreground="white", bordercolor=C["primary"],
+                     font=(fam or "", 10, "bold"))
+        st.map("Accent.TButton", background=[("disabled", "#93b4f5"), ("active", C["primary_dk"])])
+        st.configure("Danger.TButton", background="#fee2e2", foreground=C["bad"], bordercolor="#fecaca")
+        st.map("Danger.TButton", background=[("active", "#fecaca")])
+        st.configure("Treeview", rowheight=24, background=C["card"], fieldbackground=C["card"], bordercolor=C["line"])
+        st.configure("Treeview.Heading", background="#eef2f9", foreground=C["text"], font=(fam or "", 10, "bold"),
+                     relief="flat")
+        st.map("Treeview", background=[("selected", "#dbe7ff")], foreground=[("selected", C["text"])])
+        st.configure("Header.TFrame", background=C["header"])
+        st.configure("Header.TLabel", background=C["header"], foreground="white", font=(fam or "", 15, "bold"))
+        st.configure("HeaderSub.TLabel", background=C["header"], foreground="#9fb3d1")
+        st.configure("Seg.TRadiobutton", background="#1e293b", foreground="#cbd5e1", padding=(12, 5),
+                     indicatoron=False)
+        st.map("Seg.TRadiobutton", background=[("selected", C["primary"]), ("active", "#334155")],
+               foreground=[("selected", "white")])
+
+    def _build_header(self):
+        h = ttk.Frame(self, style="Header.TFrame", padding=(14, 8))
+        h.pack(fill="x", side="top")
+        ttk.Label(h, text=APP_NAME, style="Header.TLabel").pack(side="left")
+        ttk.Label(h, text=f"  {APP_VERSION}　多帳號・準時送出・送後查證", style="HeaderSub.TLabel").pack(side="left")
+        seg = ttk.Frame(h, style="Header.TFrame")
+        seg.pack(side="right")
+        ttk.Label(seg, text="送出方式", style="HeaderSub.TLabel").pack(side="left", padx=(0, 6))
+        for val, txt in (("browser", "🌐 瀏覽器模式"), ("direct", "⚡ 直接連線模式")):
+            ttk.Radiobutton(seg, text=txt, value=val, variable=self.mode, style="Seg.TRadiobutton",
+                            command=self._on_mode).pack(side="left", padx=1)
+        self.mode_tip = ttk.Label(h, style="HeaderSub.TLabel")
+        self.mode_tip.pack(side="right", padx=12)
+        self._on_mode(save=False)
+
+    def _on_mode(self, save=True):
+        tip = {"browser": "開 Edge 從系統網頁送出，可看到系統畫面",
+               "direct": "不開瀏覽器，直接送出相同請求，準備最快"}[self.mode.get()]
+        self.mode_tip.config(text=tip)
+        if save:
+            self._save()
+            self.log(f"送出方式：{'瀏覽器模式' if self.mode.get() == 'browser' else '直接連線模式'}")
+
     def _build(self):
         P = {"padx": 6, "pady": 4}
+        self._build_header()
+        # 工具列：主要操作按鈕固定在最上方，任何螢幕大小都看得到
+        self.toolbar = ttk.Frame(self, padding=(10, 6))
+        self.toolbar.pack(fill="x", side="top")
         left = ttk.Frame(self)
         left.pack(side="left", fill="y", **P)
         mid = ttk.Frame(self)
@@ -191,14 +272,12 @@ class App(tk.Tk):
                      width=24).pack(side="left")
         ttk.Checkbutton(pref, text="備援放最後（同一天先試完各院區的診1、診2，最後才備援）",
                         variable=self.backup_last).pack(anchor="w", padx=4)
-        ttk.Label(pref, text="診別一律 診1 → 診2 → 備援（額滿就換下一個）\n個別要 診2 先，選取該列後按「⇄ 診2先」",
-                  foreground="gray", justify="left").pack(anchor="w", padx=4)
         ttk.Button(pref, text="➕ 加入這個帳號的清單", command=self._add).pack(fill="x", padx=4, pady=6)
 
         # ④ 時間
         tm = ttk.LabelFrame(left, text="⑤ 開放時間（國家標準時間）")
         tm.pack(fill="x", **P)
-        self.clock = ttk.Label(tm, font=("Consolas", 18, "bold"))
+        self.clock = ttk.Label(tm, font=("Consolas", 15, "bold"))
         self.clock.pack(anchor="w", padx=6)
         self.src_lbl = ttk.Label(tm, foreground="gray", wraplength=330)
         self.src_lbl.pack(anchor="w", padx=6)
@@ -241,8 +320,11 @@ class App(tk.Tk):
         self.preview.pack(side="left", fill="x", expand=True)
         psb.pack(side="right", fill="y")
 
-        lf = ttk.LabelFrame(mid, text="④ 願望清單（每人每天只能 1 班：同一天多筆＝備選，依順序）")
-        lf.pack(fill="both", expand=True, **P)
+        # 願望清單 與 執行紀錄 放在同一組分頁，節省畫面空間（筆電 768 高度也放得下）
+        self.nb = ttk.Notebook(mid)
+        self.nb.pack(fill="both", expand=True, **P)
+        lf = ttk.LabelFrame(self.nb, text="④ 願望清單（每人每天只能 1 班：同一天多筆＝備選，依順序）")
+        self.nb.add(lf, text="  ④ 願望清單  ")
         self.list_frame = lf
         cols = ("acct", "date", "wd", "site", "shift", "status")
         self.tree = ttk.Treeview(lf, columns=cols, show="headings", height=7, selectmode="extended")
@@ -256,6 +338,11 @@ class App(tk.Tk):
         sb.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="both", expand=True)
         self.tree.bind("<Delete>", lambda e: self._del())
+        self.tree.tag_configure("odd", background="#f8fafd")
+        self.tree.tag_configure("ok", foreground="#15803d")
+        self.tree.tag_configure("bad", foreground="#b91c1c")
+        self.tree.tag_configure("skip", foreground="#6b7280")
+        self.tree.tag_configure("busy", foreground="#b45309")
         self.edit_btns = []
         for txt, fn in (("▲ 上移", lambda: self._move(-1)), ("▼ 下移", lambda: self._move(1)),
                         ("⇄ 診2先", self._swap), ("刪除", self._del), ("清空", self._clear),
@@ -267,8 +354,8 @@ class App(tk.Tk):
         self.count_lbl = ttk.Label(bt, foreground="gray")
         self.count_lbl.pack(pady=8)
 
-        adv = ttk.LabelFrame(mid, text="進階")
-        adv.pack(fill="x", **P)
+        adv = ttk.LabelFrame(self.nb, text="進階設定")
+        self.nb.add(adv, text="  進階設定  ")
         ttk.Label(adv, text="提前開網頁(秒)").grid(row=0, column=0, sticky="e", **P)
         ttk.Spinbox(adv, from_=5, to=300, width=5, textvariable=self.preload).grid(row=0, column=1, sticky="w")
         ttk.Label(adv, text="準時送出（不會提早）", foreground="gray").grid(row=0, column=2, columnspan=2, sticky="w", **P)
@@ -282,19 +369,19 @@ class App(tk.Tk):
         ttk.Entry(adv, textvariable=self.url).grid(row=2, column=1, columnspan=5, sticky="we", **P)
         adv.columnconfigure(5, weight=1)
 
-        btns = ttk.Frame(mid)
-        btns.pack(fill="x", **P)
-        self.btn_sched = ttk.Button(btns, text="⏰ 開始排程（時間到立即開始）", command=lambda: self._start(True))
+        btns = self.toolbar
+        self.btn_sched = ttk.Button(btns, text="⏰ 開始排程（時間到立即開始）", style="Accent.TButton",
+                                    command=lambda: self._start(True))
         self.btn_now = ttk.Button(btns, text="▶ 立即執行", command=lambda: self._start(False))
         self.btn_test = ttk.Button(btns, text="🧪 測試（不送出）", command=self._test)
         self.btn_cap = ttk.Button(btns, text="🔍 手動操作並錄下原始碼", command=self._capture_only)
-        self.btn_stop = ttk.Button(btns, text="■ 停止", command=self._stop, state="disabled")
+        self.btn_stop = ttk.Button(btns, text="■ 停止", style="Danger.TButton", command=self._stop, state="disabled")
         for b in (self.btn_sched, self.btn_now, self.btn_test, self.btn_cap, self.btn_stop):
             b.pack(side="left", padx=3)
 
-        logf = ttk.LabelFrame(mid, text="執行紀錄")
-        logf.pack(fill="both", expand=True, **P)
-        self.log_txt = tk.Text(logf, height=6, wrap="word", font=("Consolas", 10))
+        logf = ttk.LabelFrame(self.nb, text="執行紀錄（同時存到 logs 資料夾）")
+        self.nb.add(logf, text="  執行紀錄  ")
+        self.log_txt = tk.Text(logf, height=12, wrap="word", font=("Consolas", 10))
         sb2 = ttk.Scrollbar(logf, command=self.log_txt.yview)
         self.log_txt.configure(yscrollcommand=sb2.set)
         self.log_txt.pack(side="left", fill="both", expand=True)
@@ -323,7 +410,7 @@ class App(tk.Tk):
                                fg="#c0392b" if c >= 5 else "black",
                                bg="#d9f2e3" if (self.sys_dates and d in self.sys_dates) else None,
                                state="normal" if ok else "disabled",
-                               command=lambda d=d, v=v: self._toggle(d, v)).grid(row=r, column=c, padx=1, pady=1)
+                               command=lambda d=d, v=v: self._toggle(d, v)).grid(row=r, column=c, padx=1, pady=0)
 
     def _ensure_url(self):
         """網址不寫在程式裡：第一次使用時請使用者輸入，只存在這台電腦的設定檔。"""
@@ -428,7 +515,8 @@ class App(tk.Tk):
             d = w["date"]
             shift = w["shift"] + "｜" + "→".join(self._clinics(w)) + ("（備援最後）" if w.get("bl") else "")
             self.tree.insert("", "end", iid=str(i), values=(w["uid"], f"{d.month}/{d.day}", WEEK[d.weekday()], w["site"],
-                                                            shift, w.get("status", "")))
+                                                            shift, w.get("status", "")),
+                             tags=(self._status_tag(w.get("status", "")), "odd" if i % 2 else "even"))
         self.list_frame.config(text=("④ 願望清單：只顯示 " + self.filter_uid + "（按「顯示全部」看所有帳號）")
                                if self.filter_uid else "④ 願望清單（全部帳號；每人每天只能 1 班，同一天多筆＝備選）")
         self.count_lbl.config(text=f"共 {len(self.wishes)} 筆\n{len(self._accounts())} 個帳號")
@@ -504,6 +592,12 @@ class App(tk.Tk):
         self.filter_uid = None
         self._refresh_list()
         self._draw_calendar()
+
+    @staticmethod
+    def _status_tag(st):
+        st = str(st)
+        return "ok" if st.startswith("✓") else "bad" if st.startswith("✗") else \
+            "skip" if st.startswith("-") or st.startswith("（") else "busy" if st else "none"
 
     def _accounts(self):
         """清單中出現的帳號（依第一次出現的順序）。"""
@@ -637,6 +731,7 @@ class App(tk.Tk):
                     self.wishes[i]["status"] = text
                     if self.tree.exists(str(i)):
                         self.tree.set(str(i), "status", text)
+                        self.tree.item(str(i), tags=(self._status_tag(text), "odd" if i % 2 else "even"))
                     self._refresh_accounts()
         if self.workers and not any(t.is_alive() for t in self.workers):
             self.workers = []
@@ -791,7 +886,8 @@ class App(tk.Tk):
         """一個帳號一個瀏覽器；狀態回寫到清單中對應的列。"""
         log = lambda m, u=uid: self.log(f"[{u}] {m}")
         on_status = lambda i, t, m=index_map: self.q.put(("status", m[i], t)) if 0 <= i < len(m) else None
-        booker = reg_fast.FastBooker(opts, log, self.stop, on_status=on_status)
+        cls = reg_direct.DirectBooker if self.mode.get() == "direct" else reg_fast.FastBooker
+        booker = cls(opts, log, self.stop, on_status=on_status)
         self._start_thread(lambda: booker.run())
 
     def _start_thread(self, fn):
@@ -820,7 +916,7 @@ class App(tk.Tk):
     def _save(self):
         data = {"url": self.url.get(), "open_time": self.open_time.get(),
                 "preload": self.preload.get(), "advance": self.advance.get(),
-                "retry_sec": self.retry_sec.get(), "capture": self.capture.get()}
+                "retry_sec": self.retry_sec.get(), "capture": self.capture.get(), "mode": self.mode.get()}
         try:
             SAVE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
@@ -834,7 +930,7 @@ class App(tk.Tk):
         self.url.set(d.get("url") or core.DEFAULT_URL)
         self.open_time.set(d.get("open_time") or self.open_time.get())
         for k, var in (("preload", self.preload), ("advance", self.advance),
-                       ("retry_sec", self.retry_sec), ("capture", self.capture)):
+                       ("retry_sec", self.retry_sec), ("capture", self.capture), ("mode", self.mode)):
             if k in d:
                 var.set(d[k])
 

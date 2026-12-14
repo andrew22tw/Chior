@@ -227,6 +227,11 @@ class FastBooker:
         o = self.o
         self.log("【測試模式】不會送出任何預約")
         r = frame.evaluate(DRY_JS, o["user_id"])
+        self.dry_report(r)
+
+    def dry_report(self, r):
+        """依系統資料檢查清單（瀏覽器模式與直接連線模式共用）。"""
+        o = self.o
         if r.get("err"):
             self.log(f"✗ 讀取系統資料失敗：{r['err']}")
             return

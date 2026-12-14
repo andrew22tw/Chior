@@ -123,6 +123,7 @@ class App(tk.Tk):
         self.backup_last = tk.BooleanVar(value=False)   # 加入時套用到那一列（依帳號各自設定）
         self.clinic_mode = tk.StringVar(value="診1→診2→備援")
         self.keep_order = tk.BooleanVar(value=True)     # 照清單順序送出
+        self.sequential = tk.BooleanVar(value=True)     # 一次一班，完成後下一天
         self.url = tk.StringVar(value=core.DEFAULT_URL)
         self.open_time = tk.StringVar(value=f"{prev.year}-{prev.month:02d}-14 09:00:00")
         self.preload = tk.IntVar(value=40)
@@ -366,6 +367,8 @@ class App(tk.Tk):
                         ).grid(row=1, column=0, columnspan=3, sticky="w", **P)
         ttk.Checkbutton(adv, text="照清單順序送出（取消＝日期由後往前）", variable=self.keep_order
                         ).grid(row=1, column=3, columnspan=3, sticky="w", **P)
+        ttk.Checkbutton(adv, text="一次一班，完成後再送下一天（取消＝同一帳號各天同時送出）", variable=self.sequential
+                        ).grid(row=3, column=0, columnspan=6, sticky="w", **P)
         ttk.Label(adv, text="網址").grid(row=2, column=0, sticky="e", **P)
         ttk.Entry(adv, textvariable=self.url).grid(row=2, column=1, columnspan=5, sticky="we", **P)
         adv.columnconfigure(5, weight=1)
@@ -847,7 +850,7 @@ class App(tk.Tk):
             wishes, idx = self._expand(rows)
             opts = {
                 "url": self.url.get().strip(), "user_id": uid, "password": pw,
-                "wishes": wishes, "keep_order": self.keep_order.get(),
+                "wishes": wishes, "keep_order": self.keep_order.get(), "sequential": self.sequential.get(),
                 "open_ts": open_ts, "offset": self.offset, "preload_sec": self.preload.get(),
                 "retry_sec": self.retry_sec.get(), "capture": self.capture.get(), "headless": False,
             }
@@ -870,7 +873,7 @@ class App(tk.Tk):
             self.acct_state[uid] = "🧪 測試中（不送出）"
             wishes, idx = self._expand(rows)
             opts = {"url": self.url.get().strip(), "user_id": uid, "password": "",
-                    "wishes": wishes, "keep_order": self.keep_order.get(),
+                    "wishes": wishes, "keep_order": self.keep_order.get(), "sequential": self.sequential.get(),
                     "dry_run": True, "capture": self.capture.get(), "headless": False, "keep_open": True}
             self._launch_one(uid, opts, idx)
         self._refresh_accounts()
@@ -917,7 +920,8 @@ class App(tk.Tk):
     def _save(self):
         data = {"url": self.url.get(), "open_time": self.open_time.get(),
                 "preload": self.preload.get(), "advance": self.advance.get(),
-                "retry_sec": self.retry_sec.get(), "capture": self.capture.get(), "mode": self.mode.get()}
+                "retry_sec": self.retry_sec.get(), "capture": self.capture.get(), "mode": self.mode.get(),
+                "sequential": self.sequential.get()}
         try:
             SAVE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
@@ -931,7 +935,8 @@ class App(tk.Tk):
         self.url.set(d.get("url") or core.DEFAULT_URL)
         self.open_time.set(d.get("open_time") or self.open_time.get())
         for k, var in (("preload", self.preload), ("advance", self.advance),
-                       ("retry_sec", self.retry_sec), ("capture", self.capture), ("mode", self.mode)):
+                       ("retry_sec", self.retry_sec), ("capture", self.capture), ("mode", self.mode),
+                       ("sequential", self.sequential)):
             if k in d:
                 var.set(d[k])
 

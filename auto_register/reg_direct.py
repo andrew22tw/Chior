@@ -148,12 +148,13 @@ class DirectBooker(reg_fast.FastBooker):
             self.result[c["idx"]] = text
             self.on_status(c["idx"], text)
 
-    def _one_day(self, day, go, deadline, out, stop_all):
-        """一個日期一個執行緒：依候選順序送出，邏輯與瀏覽器模式的 ORCH_JS 相同。"""
-        try:
-            self.client.warm()
-        except Exception:
-            pass
+    def _one_day(self, day, go, deadline, out, stop_all, warm=True):
+        """一個日期：依候選順序送出，邏輯與瀏覽器模式的 ORCH_JS 相同。"""
+        if warm:
+            try:
+                self.client.warm()
+            except Exception:
+                pass
         go.wait()
         for c in day["cands"]:
             tries = 0
@@ -227,8 +228,21 @@ class DirectBooker(reg_fast.FastBooker):
             for rnd in range(1, rounds + 1):
                 go, stop_all, out = threading.Event(), threading.Event(), {}
                 deadline = time.time() + o.get("retry_sec", 90) + (max(0, open_ts - time.time() - off) if open_ts and rnd == 1 else 0)
-                ths = [threading.Thread(target=self._one_day, args=(d, go, deadline, out, stop_all), daemon=True)
-                       for d in todo]
+                if o.get("sequential", True):
+                    # 一次一班：同一條連線依序處理，這一天完成才處理下一天
+                    def seq_run(days=todo):
+                        try:
+                            self.client.warm()
+                        except Exception:
+                            pass
+                        for i, d in enumerate(days):
+                            if stop_all.is_set() or self.stop.is_set():
+                                break
+                            self._one_day(d, go, deadline, out, stop_all, warm=False)
+                    ths = [threading.Thread(target=seq_run, daemon=True)]
+                else:
+                    ths = [threading.Thread(target=self._one_day, args=(d, go, deadline, out, stop_all), daemon=True)
+                           for d in todo]
                 for t in ths:
                     t.start()          # 各自先建好連線，等 go 訊號
                 if open_ts and rnd == 1:
@@ -238,7 +252,8 @@ class DirectBooker(reg_fast.FastBooker):
                     core.wait_until(open_ts + margin, off, self.stop, self.log, "距離開放 ")
                     t0 = time.time()
                 now = dt.datetime.fromtimestamp(time.time() + off).strftime("%H:%M:%S.%f")[:-3]
-                self.log(f"[標準時間 {now}] 第 {rnd} 輪同時送出 {len(todo)} 天：" + "、".join(x["date"][5:] for x in todo))
+                self.log(f"[標準時間 {now}] 第 {rnd} 輪" + ("依序送出（一次一班）" if o.get("sequential", True) else "同時送出")
+                         + f" {len(todo)} 天：" + "、".join(x["date"][5:] for x in todo))
                 go.set()
                 for t in ths:
                     t.join()

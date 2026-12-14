@@ -23,7 +23,7 @@ import time
 import reg_core as core
 
 ORCH_JS = r"""
-async ({plan, uid, pw, retryMs, deadline}) => {
+async ({plan, uid, pw, retryMs, deadline, seq}) => {
   const log = (...a) => console.log('[REG]' + JSON.stringify(a));
   const call = (fn, ...args) => new Promise(res =>
     google.script.run
@@ -55,6 +55,15 @@ async ({plan, uid, pw, retryMs, deadline}) => {
     log('none', -1, day.date);
     return 'none';
   };
+  if (seq) {
+    // 一次一班：這一天完成（成功／已有預約／都滿）才處理下一天，和人手動操作相同
+    const out = [];
+    for (const d of plan) {
+      if (stopAll) { out.push('stopped'); continue; }
+      try { out.push(await one(d)); } catch (e) { out.push(String(e)); }
+    }
+    return out;
+  }
   const res = await Promise.allSettled(plan.map(one));
   return res.map(x => x.status === 'fulfilled' ? x.value : String(x.reason));
 }
@@ -254,7 +263,8 @@ class FastBooker:
         taken = {tuple(x) for x in r["taken"]}
         days = {d for d, _ in r["days"]}
         mine_days = {b[0] for b in r["mine"]}
-        self.log("預定送出順序（同時送出各天；同一天依序）：")
+        self.log("預定送出順序（" + ("一次一班，完成後下一天" if o.get("sequential", True) else "各天同時送出")
+                 + "；同一天依序）：")
         for day in build_plan(o["wishes"], o.get("keep_order", False)):
             dd = day["date"]
             warn = [] if dd in days else ["⚠ 不是系統的排班日"]
@@ -336,12 +346,13 @@ class FastBooker:
                         self.log(f"校時誤差約 {margin*1000:.0f} ms，晚 {margin*1000:.0f} ms 送出以確保不提早")
                     core.wait_until(open_ts + margin, off, self.stop, self.log, "距離開放 ")
                 now = dt.datetime.fromtimestamp(time.time() + off).strftime("%H:%M:%S.%f")[:-3]
-                self.log(f"[標準時間 {now}] 同時送出 {len(plan)} 天：" + "、".join(x["date"][5:] for x in plan))
+                self.log(f"[標準時間 {now}] " + ("依序送出（一次一班）" if o.get("sequential", True) else "同時送出")
+                         + f" {len(plan)} 天：" + "、".join(x["date"][5:] for x in plan))
                 t0 = time.time()
                 todo, mine, rounds = plan, [], o.get("max_rounds", 3)
                 for rnd in range(1, rounds + 1):
                     res = frame.evaluate(ORCH_JS, {"plan": todo, "uid": o["user_id"], "pw": o["password"],
-                                                   "retryMs": 300,
+                                                   "retryMs": 300, "seq": bool(o.get("sequential", True)),
                                                    "deadline": int((time.time() + o.get("retry_sec", 90)) * 1000)})
                     ok = sum(r == "ok" for r in res)
                     self.log(f"第 {rnd} 輪：{ok}/{len(todo)} 天回報成功（累計 {time.time() - t0:.1f} 秒）")

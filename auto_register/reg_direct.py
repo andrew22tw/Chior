@@ -109,6 +109,9 @@ class DirectBooker(reg_fast.FastBooker):
         self.on_status = on_status or (lambda i, t: None)
         self.result = {}
         self.client = DirectClient(opts["url"])
+        self.taken = set()          # 已被選走的格子 (日期, 院區, 班別, 診別)
+        self.my_days = {}           # 這個帳號已有預約的日期 -> (院區, 班別, 診別)
+        self._snap_lock = threading.Lock()
 
     # ------------------------------------------------------------------ 資料
     def _initial(self):
@@ -121,6 +124,27 @@ class DirectBooker(reg_fast.FastBooker):
         uid = str(self.o["user_id"]).upper()
         return [[b["date"], b["location"], b["shift"], b.get("clinicType") or "診1"]
                 for b in data.get("bookings", []) if str(b.get("empId", "")).upper() == uid]
+
+    def _absorb(self, data):
+        """把系統最新預約狀況記下來：哪些格子已被選走、這個帳號哪幾天已有預約。"""
+        uid = str(self.o["user_id"]).upper()
+        with self._snap_lock:
+            for b in data.get("bookings", []):
+                key = (b["date"], b["location"], b["shift"], b.get("clinicType") or "診1")
+                self.taken.add(key)
+                if str(b.get("empId", "")).upper() == uid:
+                    self.my_days[b["date"]] = key[1:]
+
+    def _refresher(self, done):
+        """開放後在背景每隔幾秒讀一次系統最新預約狀況（另一條連線，不影響送出）。"""
+        while not done.is_set() and not self.stop.is_set():
+            try:
+                ok, data, _ = self.client.call("getInitialData")
+                if ok and isinstance(data, dict):
+                    self._absorb(data)
+            except Exception:
+                pass
+            done.wait(3.0)
 
     def _dry_data(self, data):
         uid = str(self.o["user_id"]).upper()
@@ -158,6 +182,17 @@ class DirectBooker(reg_fast.FastBooker):
         go.wait()
         for c in day["cands"]:
             tries = 0
+            with self._snap_lock:
+                mine = self.my_days.get(day["date"])
+                gone = (day["date"], c["location"], c["shift"], c["clinic"]) in self.taken
+            if mine:          # 這個帳號這天已經有預約（例如另一台電腦先登記成功）→ 整天跳過
+                self._status("daydone", c, day["date"], 0, f"已有預約 {mine[0]} {mine[1]} {mine[2]}")
+                out[day["date"]] = "daydone"
+                return
+            if gone:          # 送出前就知道這格已被選走 → 不送，立刻下一個選擇
+                d = day["date"][5:].replace("-", "/")
+                self.log(f"{d} {c['location']} {c['shift']} {c['clinic']}：已被選走（最新狀況），跳過不送")
+                continue
             while not stop_all.is_set() and not self.stop.is_set():
                 self.log(f"→ 送出 {day['date'][5:].replace('-', '/')} {c['location']} {c['shift']} {c['clinic']}")
                 ok, res, ms = self.client.call("createBooking", day["date"], c["location"], c["shift"], c["clinic"],
@@ -172,6 +207,8 @@ class DirectBooker(reg_fast.FastBooker):
                     out[day["date"]] = "daydone"
                     return
                 if RX_TAKEN.search(msg):
+                    with self._snap_lock:
+                        self.taken.add((day["date"], c["location"], c["shift"], c["clinic"]))
                     self._status("taken", c, day["date"], ms, msg)
                     break
                 if RX_AUTH.search(msg):
@@ -205,6 +242,7 @@ class DirectBooker(reg_fast.FastBooker):
                 core.wait_until(open_ts - o.get("preload_sec", 30), off, self.stop, self.log, "距離預先連線 ")
             self.log("【直接連線模式】讀取系統資料…")
             data, ms = self._initial()
+            self._absorb(data)
             self.log(f"系統回應 {ms/1000:.1f} 秒")
             if o.get("dry_run"):
                 self.log("【測試模式】不會送出任何預約")
@@ -255,8 +293,12 @@ class DirectBooker(reg_fast.FastBooker):
                 self.log(f"[標準時間 {now}] 第 {rnd} 輪" + ("依序送出（一次一班）" if o.get("sequential", True) else "同時送出")
                          + f" {len(todo)} 天：" + "、".join(x["date"][5:] for x in todo))
                 go.set()
+                snap_done = threading.Event()
+                ref = threading.Thread(target=self._refresher, args=(snap_done,), daemon=True)
+                ref.start()
                 for t in ths:
                     t.join()
+                snap_done.set()
                 okn = sum(1 for d in todo if out.get(d["date"]) == "ok")
                 self.log(f"第 {rnd} 輪：{okn}/{len(todo)} 天回報成功（累計 {time.time() - t0:.1f} 秒）")
                 if "auth" in out.values():

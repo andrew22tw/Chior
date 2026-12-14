@@ -29,11 +29,24 @@ async ({plan, uid, pw, retryMs, deadline, seq}) => {
     google.script.run
       .withSuccessHandler(r => res({ok: true, r}))
       .withFailureHandler(e => res({ok: false, e: String((e && e.message) || e)}))[fn](...args));
-  let stopAll = false;
+  let stopAll = false, allDone = false;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
+  // 最新預約狀況：背景每隔幾秒讀一次，送出前先看，已被選走就不送
+  const taken = new Set(), myDays = new Map();
+  const K = (d, l, s, c) => d + '|' + l + '|' + s + '|' + (c || '診1');
+  const absorb = r => (r && r.bookings || []).forEach(b => {
+    taken.add(K(b.date, b.location, b.shift, b.clinicType));
+    if (String(b.empId).toUpperCase() === String(uid).toUpperCase()) myDays.set(b.date, [b.location, b.shift, b.clinicType || '診1']);
+  });
+  (async () => { while (!allDone && !stopAll) {
+      const r = await call('getInitialData'); if (r.ok) absorb(r.r); await sleep(3000); } })();
   const one = async (day) => {
     for (const c of day.cands) {
       let netTries = 0;
+      if (myDays.has(day.date)) { const m = myDays.get(day.date);
+        log('daydone', c.idx, day.date, '', '', c.clinic, 0, '已有預約 ' + m.join(' ')); return 'daydone'; }
+      if (taken.has(K(day.date, c.location, c.shift, c.clinic))) {
+        log('pretaken', c.idx, day.date, c.location, c.shift, c.clinic, 0, '已被選走（最新狀況）'); continue; }
       while (!stopAll) {
         const t0 = performance.now();
         log('send', c.idx, day.date, c.location, c.shift, c.clinic);
@@ -42,7 +55,7 @@ async ({plan, uid, pw, retryMs, deadline, seq}) => {
         const msg = r.ok ? String((r.r && r.r.message) || '') : r.e;
         if (r.ok && r.r && r.r.success) { log('ok', c.idx, day.date, c.location, c.shift, c.clinic, ms, msg); return 'ok'; }
         if (/一天只能|已經有預約|已有預約|當日已|同一天/.test(msg)) { log('daydone', c.idx, day.date, '', '', c.clinic, ms, msg); return 'daydone'; }
-        if (/已被|額滿|已滿|被預約|已有人/.test(msg)) { log('taken', c.idx, day.date, c.location, c.shift, c.clinic, ms, msg); break; }
+        if (/已被|額滿|已滿|被預約|已有人/.test(msg)) { taken.add(K(day.date, c.location, c.shift, c.clinic)); log('taken', c.idx, day.date, c.location, c.shift, c.clinic, ms, msg); break; }
         if (/密碼|查無|帳號|員工編號|驗證失敗/.test(msg)) { stopAll = true; log('auth', c.idx, day.date, '', '', c.clinic, ms, msg); return 'auth'; }
         if (/未開放|尚未|開放時間|非開放|不在開放/.test(msg) && Date.now() < deadline) {
           log('notopen', c.idx, day.date, c.location, c.shift, c.clinic, ms, msg); await sleep(retryMs); continue; }
@@ -62,9 +75,11 @@ async ({plan, uid, pw, retryMs, deadline, seq}) => {
       if (stopAll) { out.push('stopped'); continue; }
       try { out.push(await one(d)); } catch (e) { out.push(String(e)); }
     }
+    allDone = true;
     return out;
   }
   const res = await Promise.allSettled(plan.map(one));
+  allDone = true;
   return res.map(x => x.status === 'fulfilled' ? x.value : String(x.reason));
 }
 """
@@ -173,6 +188,7 @@ class FastBooker:
             "send": None,
             "ok": f"✓ {clinic} 成功（{sec}）",
             "taken": f"… {clinic} 已被選走，換下一個（{sec}）",
+            "pretaken": f"… {clinic} 已被選走（最新狀況），跳過不送",
             "daydone": f"- 這天已有你的預約（{msg[:20]}）",
             "auth": f"✗ 帳號或密碼錯誤：{msg[:30]}",
             "notopen": f"… 伺服器回覆尚未開放，重試中",

@@ -16,7 +16,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import check_settings
 import reg_core as core
@@ -47,12 +47,12 @@ SWAP_ORDER = "診2→診1→備援"
 class CredDialog(tk.Toplevel):
     """詢問 ID / 密碼，只回傳給呼叫者，不存任何地方。"""
 
-    def __init__(self, master):
+    def __init__(self, master, uid=""):
         super().__init__(master)
-        self.title("輸入帳號密碼（本次有效，不會記憶）")
+        self.title(f"輸入 {uid} 的密碼（本次有效，不會記憶）" if uid else "輸入帳號密碼（本次有效，不會記憶）")
         self.resizable(False, False)
         self.result = None
-        self.uid, self.pw = tk.StringVar(), tk.StringVar()
+        self.uid, self.pw = tk.StringVar(value=uid), tk.StringVar()
         f = ttk.Frame(self, padding=14)
         f.pack()
         ttk.Label(f, text="ID").grid(row=0, column=0, sticky="e", pady=4)
@@ -259,7 +259,7 @@ class App(tk.Tk):
         self.edit_btns = []
         for txt, fn in (("▲ 上移", lambda: self._move(-1)), ("▼ 下移", lambda: self._move(1)),
                         ("⇄ 診2先", self._swap), ("刪除", self._del), ("清空", self._clear),
-                        ("匯出雲端", self._export)):
+                        ("載入清單檔", self._import), ("匯出雲端", self._export)):
             b = ttk.Button(bt, text=txt, width=8, command=fn)
             b.pack(pady=2)
             self.edit_btns.append(b)
@@ -547,6 +547,36 @@ class App(tk.Tk):
         self.tree.selection_set([str(i) for i in sel])
         self._save()
 
+    def _import(self):
+        """載入清單檔（多帳號；不含密碼）。載入後可在畫面上逐一核對，密碼在開始時逐一輸入。"""
+        path = filedialog.askopenfilename(title="選擇清單檔", filetypes=[("清單檔", "*.json"), ("全部", "*.*")])
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            new = []
+            for uid, rows in data["accounts"].items():
+                for w in rows:
+                    new.append({"uid": uid, "date": dt.date.fromisoformat(w["date"]), "site": w["site"],
+                                "shift": w["shift"], "order": DEFAULT_ORDER, "clinics": list(w["clinics"]),
+                                "bl": False})
+        except Exception as e:
+            return messagebox.showerror("載入失敗", f"檔案格式不正確：{e}")
+        if self.wishes and not messagebox.askyesno("載入清單", f"要用這個檔案取代目前清單（{len(self.wishes)} 筆）嗎？"):
+            return
+        self.wishes = new
+        self.creds.clear()
+        self.acct_state.clear()
+        self.filter_uid = None
+        self.keep_order.set(bool(data.get("keep_order", True)))
+        if new:
+            first = min(w["date"] for w in new)
+            self.year.set(first.year)
+            self.month.set(first.month)
+        self._draw_calendar()
+        self._refresh_list()
+        self.log(f"已載入 {Path(path).name}：{len(self._accounts())} 個帳號、{len(new)} 筆（不含密碼，開始時逐一輸入）")
+
     def _export(self):
         """匯出給雲端執行的清單（不含帳號密碼）。"""
         if not self.wishes:
@@ -655,7 +685,7 @@ class App(tk.Tk):
         for uid in self._accounts():
             pw = self.creds.get(uid, "")
             if not pw and not dry_run:
-                c = CredDialog(self).result
+                c = CredDialog(self, uid).result
                 if not c or c[0] != uid:
                     messagebox.showwarning("提醒", f"{uid} 沒有密碼，已略過")
                     continue

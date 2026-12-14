@@ -11,11 +11,18 @@ CHROME = "/opt/pw-browsers/chromium"
 JS = r"""
 () => new Promise(ok => google.script.run.withSuccessHandler(r => {
   const s = r.systemSettings || {};
-  const per = (r.locations || []).length * (r.shifts || []).length * 3;
+  // 院區可能有啟用期間（locationList 的 startDate／endDate）；未啟用的院區不算名額
+  const locs = (r.locationList && r.locationList.length) ? r.locationList : (r.locations || []).map(n => ({name: n}));
+  const nShift = (r.shifts || []).length;
+  const activeOn = (l, d) => (!l.startDate || d >= l.startDate) && (!l.endDate || d <= l.endDate);
+  const capByDate = {};
+  (r.scheduleDays || []).forEach(x => { capByDate[x.date] = locs.filter(l => activeOn(l, x.date)).length * nShift * 3; });
+  const per = (r.locations || []).length * nShift * 3;
   const count = {};
   (r.bookings || []).forEach(b => { const k = String(b.date).slice(0, 7); count[k] = (count[k] || 0) + 1; });
   ok({mode: s.mode, openDay: s.openDay, start: s.openStartTime, end: s.openEndTime,
-      days: (r.scheduleDays || []).map(d => [d.date, d.note || '']), count, per});
+      days: (r.scheduleDays || []).map(d => [d.date, d.note || '']), count, per, capByDate,
+      sites: locs.map(l => [l.name, l.startDate || '', l.endDate || ''])});
 }).withFailureHandler(e => ok({err: String(e)})).getInitialData())
 """
 
@@ -39,7 +46,9 @@ def summarize(r):
     return {"mode": r["mode"], "open_rule": f"每月 {day} 日 {r['start']}–{r['end']}",
             "next_open": nxt.strftime("%Y-%m-%d %H:%M"), "is_open_now": nxt <= now <= nxt.replace(hour=eh, minute=em),
             "target_month": key, "target_days": [d[5:] for d in days],
-            "target_booked": r["count"].get(key, 0), "target_capacity": len(days) * r["per"],
+            "target_booked": r["count"].get(key, 0),
+            "target_capacity": sum(r.get("capByDate", {}).get(d, r["per"]) for d in days),
+            "sites": [f"{n}（{a} 起啟用）" if a and a > key + "-31" else n for n, a, _ in r.get("sites", [])],
             "checked_at": now.strftime("%Y-%m-%d %H:%M")}
 
 

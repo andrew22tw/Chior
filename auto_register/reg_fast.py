@@ -84,6 +84,7 @@ DRY_JS = r"""
     if (!r || !r.success) return res({err: (r && r.message) || '讀取失敗'});
     const me = (r.staffList || []).find(s => String(s.empId).toUpperCase() === String(uid).toUpperCase());
     res({settings: r.systemSettings, locations: r.locations, shifts: (r.shifts || []).map(s => s.name),
+         locList: r.locationList || [],
          days: (r.scheduleDays || []).map(d => [d.date, d.note || '']),
          me: me ? {name: me.name, zone: me.zone, batch: me.batch} : null,
          mine: (r.bookings || []).filter(b => String(b.empId).toUpperCase() === String(uid).toUpperCase())
@@ -259,6 +260,10 @@ class FastBooker:
                 bad = []
                 if c["location"] not in r["locations"]:
                     bad.append("院區名稱不符")
+                for l in r.get("locList", []):
+                    if l.get("name") == c["location"] and ((l.get("startDate") and dd < l["startDate"]) or
+                                                          (l.get("endDate") and dd > l["endDate"])):
+                        bad.append(f"院區此日未啟用（{l.get('startDate') or ''}～{l.get('endDate') or ''}）")
                 if c["shift"] not in r["shifts"]:
                     bad.append("班別名稱不符")
                 state = "已被約" if (dd, c["location"], c["shift"], c["clinic"]) in taken else "目前空"

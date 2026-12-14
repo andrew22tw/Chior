@@ -63,3 +63,12 @@ REG_ID=員編 REG_PW=密碼 python reg_run.py wishes.json
 - **載入清單檔**：多帳號清單（JSON，不含密碼），開始時逐一輸入密碼。
 - **紀錄**：`logs/…_執行紀錄.log`、`logs/…_結果總表.csv`。
 - 命令列：`python reg_run.py wishes.json --mode direct`
+
+### 自動載入與自動啟動（v2.1）
+- 開啟程式時，會自動載入清單檔：拖到 exe 上的 json → exe 旁的 `自動登記清單.json` → exe 旁任何含 `accounts` 的 json。
+- 清單檔可加的欄位（皆可省略）：
+  - `"url"`：系統網址（只存在你自己的檔案，不放 GitHub）
+  - `"mode"`：`"direct"`（直接連線）或 `"browser"`
+  - `"open_time"`：讀不到系統設定時的備用開放時間，例如 `"2026-12-15 09:00:00"`
+  - `"auto_start": true`：載入後等標準時間校正完成、讀到系統開放時間，就自動開始排程
+  - `"password_same_as_id": true`：密碼與帳號相同（檔案不寫密碼）

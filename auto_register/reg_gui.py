@@ -142,6 +142,10 @@ class App(tk.Tk):
         self._refresh_list()
         self.after(100, self._tick)
         self.after(300, lambda: threading.Thread(target=self._sync, daemon=True).start())
+        self.synced = False
+        self.auto = None                      # 清單檔設定 auto_start 時：等讀到系統設定後自動開始排程
+        self.pw_same = False                  # 清單檔設定 password_same_as_id：密碼＝帳號（檔案不含密碼）
+        self.after(400, self._auto_load)
         self.after(600, self._read_system)
 
     # ================================================================ UI ====
@@ -447,6 +451,8 @@ class App(tk.Tk):
         if info.get("err"):
             self.sys_lbl.config(text=f"系統設定讀取失敗：{info['err'][:60]}")
             self.log(f"讀取系統設定失敗：{info['err']}")
+            if self.auto == "wait" and self.wishes:
+                self._auto_go("改用清單上的開放時間")
             return
         self.sys_info = info
         old = self.open_time.get().strip()
@@ -462,6 +468,19 @@ class App(tk.Tk):
         if old and old != new:
             self.log(f"⚠ 開放時間已依系統更新：{old} → {new}")
         self._draw_calendar()
+        if self.auto == "wait" and self.wishes:
+            self._auto_go()
+
+    def _auto_go(self, why=""):
+        if self.auto != "wait":
+            return
+        if not self.synced:                   # 一定要先對好標準時間才排程，避免提早送出
+            return self.after(1000, lambda: self._auto_go(why))
+        self.auto = "done"
+        if why:
+            self.log(why)
+        self.log(f"▶ 自動開始排程（開放時間 {self.open_time.get().strip()}）")
+        self._start(True, auto=True)
 
     def _toggle(self, d, v):
         (self.picked.add if v.get() else self.picked.discard)(d)
@@ -648,8 +667,36 @@ class App(tk.Tk):
     def _import(self):
         """載入清單檔（多帳號；不含密碼）。載入後可在畫面上逐一核對，密碼在開始時逐一輸入。"""
         path = filedialog.askopenfilename(title="選擇清單檔", filetypes=[("清單檔", "*.json"), ("全部", "*.*")])
+        if path:
+            self._import_path(path)
+
+    def _find_list(self):
+        """找自動載入的清單檔：拖到 exe 上的檔案 → exe 旁的 自動登記清單.json → exe 旁任何含 accounts 的 json。"""
+        import sys
+        for a in sys.argv[1:]:
+            if a.lower().endswith(".json") and Path(a).is_file():
+                return Path(a)
+        fixed = HERE / "自動登記清單.json"
+        if fixed.is_file():
+            return fixed
+        for f in sorted(HERE.glob("*.json")):
+            if f == SAVE:
+                continue
+            try:
+                if "accounts" in json.loads(f.read_text(encoding="utf-8")):
+                    return f
+            except Exception:
+                pass
+        return None
+
+    def _auto_load(self):
+        path = self._find_list()
         if not path:
             return
+        self.log(f"找到清單檔：{path.name}，自動載入")
+        self._import_path(path, ask=False)
+
+    def _import_path(self, path, ask=True):
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
             new = []
@@ -660,20 +707,37 @@ class App(tk.Tk):
                                 "bl": False})
         except Exception as e:
             return messagebox.showerror("載入失敗", f"檔案格式不正確：{e}")
-        if self.wishes and not messagebox.askyesno("載入清單", f"要用這個檔案取代目前清單（{len(self.wishes)} 筆）嗎？"):
+        if ask and self.wishes and not messagebox.askyesno("載入清單", f"要用這個檔案取代目前清單（{len(self.wishes)} 筆）嗎？"):
             return
         self.wishes = new
         self.creds.clear()
         self.acct_state.clear()
         self.filter_uid = None
         self.keep_order.set(bool(data.get("keep_order", True)))
+        if str(data.get("url", "")).startswith("http"):
+            self.url.set(data["url"].strip())
+        if data.get("mode") in ("browser", "direct"):
+            self.mode.set(data["mode"])
+            self._on_mode(save=False)
+        if data.get("open_time"):
+            self.open_time.set(str(data["open_time"]).strip())
+        if "sequential" in data:
+            self.sequential.set(bool(data["sequential"]))
+        self.pw_same = bool(data.get("password_same_as_id"))
+        self.auto = "wait" if data.get("auto_start") else None
+        self._save()
         if new:
             first = min(w["date"] for w in new)
             self.year.set(first.year)
             self.month.set(first.month)
         self._draw_calendar()
         self._refresh_list()
-        self.log(f"已載入 {Path(path).name}：{len(self._accounts())} 個帳號、{len(new)} 筆（不含密碼，開始時逐一輸入）")
+        self.log(f"已載入 {Path(path).name}：{len(self._accounts())} 個帳號、{len(new)} 筆" +
+                 ("（密碼＝帳號）" if self.pw_same else "（不含密碼，開始時逐一輸入）"))
+        if self.auto:
+            self.log("清單設定「自動啟動」：讀到系統開放時間後自動開始排程（讀不到就用清單上的時間）")
+            self._read_system()
+            self.after(45000, lambda: self._auto_go("系統設定 45 秒內沒讀到，改用清單上的開放時間"))
 
     def _export(self):
         """匯出給雲端執行的清單（不含帳號密碼）。"""
@@ -707,6 +771,7 @@ class App(tk.Tk):
     # ----------------------------------------------------------- 時間 ----
     def _sync(self):
         self.offset, self.offset_src = core.sync_time(self.log)
+        self.synced = True
 
     def _tick(self):
         now = dt.datetime.fromtimestamp(time.time() + self.offset)
@@ -812,7 +877,7 @@ class App(tk.Tk):
         """依帳號分組：[(uid, 密碼, [(全域索引, wish)])]。缺密碼時跳出視窗補輸入。"""
         groups = []
         for uid in self._accounts():
-            pw = self.creds.get(uid, "")
+            pw = self.creds.get(uid, "") or (uid if self.pw_same else "")
             if not pw and not dry_run:
                 c = CredDialog(self, uid).result
                 if not c or c[0] != uid:
@@ -823,7 +888,7 @@ class App(tk.Tk):
             groups.append((uid, pw, rows))
         return groups
 
-    def _start(self, scheduled):
+    def _start(self, scheduled, auto=False):
         if not self._ensure_url():
             return messagebox.showwarning("提醒", "請先輸入系統網址")
         if not self.wishes:
@@ -835,7 +900,7 @@ class App(tk.Tk):
             except ValueError:
                 return messagebox.showwarning("提醒", "開放時間格式應為 2026-12-15 09:00:00")
             if open_ts < time.time() + self.offset:
-                if not messagebox.askyesno("提醒", "開放時間已過，要立即執行嗎？"):
+                if not auto and not messagebox.askyesno("提醒", "開放時間已過，要立即執行嗎？"):
                     return
                 open_ts = None
         groups = self._per_account()

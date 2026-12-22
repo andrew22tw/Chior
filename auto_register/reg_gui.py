@@ -2,7 +2,8 @@
 """
 預班自動登記 — 圖形介面（多帳號）
 
-左邊編輯：① 點日期（可多選）→ ② 依志願順序點班（按鈕上的數字就是順序）→ ③ 勾帳號（可多選）→ 套用。
+「志願面板」：一個帳號的所有日期 × 院區 × 班別 × 診別全部攤開，點格子就編上順序，再點一次取消。
+「全部帳號總表」左邊可一次套用到多個帳號：① 點日期（可多選）→ ② 依志願順序點班（按鈕上的數字就是順序）→ ③ 勾帳號（可多選）→ 套用。
 右邊總表：每列一個帳號、每欄一天；點格子可以載回左邊修改。多人搶同一格首選時會標成橘色。
 所有帳號由同一個程式同時執行；每個帳號一次送一班，完成後才送下一天。
 清單自動存在 自動登記清單.json；密碼不存檔（只記「密碼＝帳號」這個選項）。
@@ -30,7 +31,7 @@ SAVE = HERE / "gui_settings.json"     # 時間與模式設定
 LIST_NAME = "自動登記清單.json"          # 帳號與願望清單（不含密碼）
 WEEK = "一二三四五六日"
 APP_NAME = "預班自動登記 Pro"
-APP_VERSION = "v3.0"
+APP_VERSION = "v3.1"
 CLINICS = ["診1", "診2", "備援"]
 SHIFTS = list(core.SHIFTS)
 SWAP = {"診1": "診2", "診2": "診1"}
@@ -165,6 +166,32 @@ class PasswordDialog(tk.Toplevel):
 
     def _ok(self):
         self.result = {u: v.get() for u, v in self.vars.items() if v.get()}
+        self.destroy()
+
+
+class PickDialog(tk.Toplevel):
+    """勾選多個帳號。"""
+
+    def __init__(self, master, text, accts):
+        super().__init__(master, background="#ffffff")
+        self.title("選擇帳號")
+        self.result = None
+        f = ttk.Frame(self, padding=16)
+        f.pack()
+        ttk.Label(f, text=text).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        self.v = {}
+        for i, a in enumerate(accts):
+            self.v[a["uid"]] = tk.BooleanVar()
+            ttk.Checkbutton(f, text=f"{a['uid']} {a['name']}", variable=self.v[a["uid"]]
+                            ).grid(row=1 + i // 4, column=i % 4, sticky="w", padx=6, pady=2)
+        b = ttk.Frame(f)
+        b.grid(row=99, column=0, columnspan=4, pady=(10, 0))
+        ttk.Button(b, text="複製", style="Accent.TButton", command=self._ok).pack(side="left", padx=4)
+        ttk.Button(b, text="取消", command=self.destroy).pack(side="left", padx=4)
+        modal(self, master)
+
+    def _ok(self):
+        self.result = [u for u, v in self.v.items() if v.get()]
         self.destroy()
 
 
@@ -322,9 +349,15 @@ class App(tk.Tk):
             b.pack(side="right", padx=3)
             self.edit_btns.append(b)
 
-        left = ttk.Frame(self)
+        self.views = ttk.Notebook(self)
+        self.views.pack(fill="both", expand=True, padx=4, pady=(0, 4))
+        pv, body = ttk.Frame(self.views), ttk.Frame(self.views)
+        self.views.add(pv, text="  ✎ 志願面板（一個帳號）  ")
+        self.views.add(body, text="  ▦ 全部帳號總表與執行狀況  ")
+        self._build_panel(pv)
+        left = ttk.Frame(body)
         left.pack(side="left", fill="y", padx=(6, 0))
-        mid = ttk.Frame(self)
+        mid = ttk.Frame(body)
         mid.pack(side="left", fill="both", expand=True)
 
         # ① 日期
@@ -480,7 +513,197 @@ class App(tk.Tk):
         self.btn_cap.grid(row=3, column=3, sticky="w", **P)
         adv.columnconfigure(4, weight=1)
 
+    # ------------------------------------------------------- 志願面板 ----
+    PH, PR, PD, PO = 66, 40, 132, 74          # 標題高、列高、日期欄寬、送出順序欄寬
+
+    def _build_panel(self, f):
+        side = ttk.LabelFrame(f, text="帳號")
+        side.pack(side="left", fill="y", padx=6, pady=4)
+        self.p_list = ttk.Treeview(side, columns=("uid", "n"), show="headings", selectmode="browse", height=8)
+        for c, t, w in (("uid", "帳號", 105), ("n", "天數", 42)):
+            self.p_list.heading(c, text=t)
+            self.p_list.column(c, width=w, anchor="w" if c == "uid" else "center")
+        self.p_list.pack(fill="both", expand=True)
+        self.p_list.bind("<<TreeviewSelect>>", self._p_select)
+        for t, fn in (("＋新增帳號", self._acct_add), ("批次新增", self._acct_bulk), ("修改帳號", self._acct_edit)):
+            b = ttk.Button(side, text=t, command=fn)
+            b.pack(fill="x", pady=(3, 0))
+            self.edit_btns.append(b)
+        main = ttk.Frame(f)
+        main.pack(side="left", fill="both", expand=True, padx=(0, 6), pady=4)
+        top = ttk.Frame(main)
+        top.pack(fill="x", pady=(2, 4))
+        ttk.Button(top, text="◀", width=3, command=lambda: self._shift_month(-1)).pack(side="left")
+        self.p_title = ttk.Label(top, font=("", 13, "bold"), foreground=self.C["primary_dk"])
+        self.p_title.pack(side="left", padx=8)
+        ttk.Button(top, text="▶", width=3, command=lambda: self._shift_month(1)).pack(side="left")
+        for t, fn in (("清除這個月", self._p_clear), ("複製給其他帳號", self._p_copy_accts), ("這天套用到所有日期", self._p_copy_days)):
+            b = ttk.Button(top, text=t, command=fn)
+            b.pack(side="right", padx=(4, 0))
+            self.edit_btns.append(b)
+        self.p_tip = ttk.Label(main, foreground=self.C["text"], justify="left", wraplength=1020)
+        self.p_tip.pack(side="bottom", anchor="w", pady=(4, 2))
+        ttk.Label(main, foreground=self.C["muted"], text="點格子＝編上 1、2、3…（那一天的志願順序），再點一次取消。"
+                  "右邊「送出順序」是日期的先後：先點的日期先送，用 ▲▼ 調整。橘色＝和其他帳號的首選相同，綠色＝已登記到。"
+                  ).pack(side="bottom", anchor="w")
+        w = ttk.Frame(main)
+        w.pack(fill="both", expand=True)
+        self.pc = tk.Canvas(w, background=self.C["card"], highlightthickness=1, highlightbackground=self.C["line"])
+        ys, xs = ttk.Scrollbar(w, command=self.pc.yview), ttk.Scrollbar(w, orient="horizontal", command=self.pc.xview)
+        self.pc.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        ys.pack(side="right", fill="y")
+        xs.pack(side="bottom", fill="x")
+        self.pc.pack(fill="both", expand=True)
+        self.pc.bind("<Button-1>", self._p_click)
+        self.pc.bind("<Configure>", lambda e: setattr(self, "_dirty", True))
+        for ev, k in (("<MouseWheel>", None), ("<Button-4>", -1), ("<Button-5>", 1)):
+            self.pc.bind(ev, lambda e, k=k: self.pc.yview_scroll(k or (-1 if e.delta > 0 else 1), "units"))
+        self.p_day = None                     # 最後點的日期（複製用）
+        self.pw = 36
+
+    def _p_cols(self):
+        return [(site, sh, cl) for site in core.SITES for sh in SHIFTS for cl in CLINICS]
+
+    def _p_dates(self):
+        """系統公布的可排日期；還沒公布時列出整個月。"""
+        if any(self._in_month(d) for d in self.sys_dates or ()):
+            return sorted({d for d in self.sys_dates if self._in_month(d)} | set(self._days(self.cur)))
+        y, m = self.year.get(), self.month.get()
+        return [dt.date(y, m, i + 1) for i in range(calendar.monthrange(y, m)[1])]
+
+    def _draw_panel(self):
+        c, C, a = self.pc, self.C, self._acct(self.cur)
+        t = self.p_list
+        t.delete(*t.get_children())
+        for x in self.accts:
+            t.insert("", "end", iid=x["uid"], values=(f"{x['uid']} {x['name']}", len(self._days(x["uid"]))))
+        if a:
+            t.selection_set(a["uid"])
+            t.see(a["uid"])
+        c.delete("all")
+        self.p_title.config(text=f"{self.year.get()} 年 {self.month.get()} 月　" + (f"{a['uid']} {a['name']}" if a else "請先新增帳號"))
+        if not a:
+            c.create_text(30, 40, anchor="w", fill=C["muted"], font=("TkDefaultFont", 12), text="左邊按「＋新增帳號」就可以開始填志願。")
+            self.p_tip.config(text="")
+            return
+        cols, dates, days = self._p_cols(), self._p_dates(), self._days(self.cur)
+        self.pw = pw = max(33, min(60, (c.winfo_width() - self.PD - self.PO - 4) // len(cols)))
+        f, fb, fn = ("TkDefaultFont", 9), ("TkDefaultFont", 10, "bold"), ("TkDefaultFont", 13, "bold")
+        W = self.PD + pw * len(cols) + self.PO
+        H = self.PH + self.PR * len(dates)
+        c.create_rectangle(0, 0, W, self.PH, fill="#eef2f9", width=0)
+        c.create_text(10, self.PH / 2, text="日期", anchor="w", font=fb)
+        c.create_text(W - self.PO / 2, self.PH / 2, text="送出順序", font=fb)
+        for i, site in enumerate(core.SITES):
+            x = self.PD + i * 6 * pw
+            c.create_text(x + 3 * pw, 12, text=site, font=("TkDefaultFont", 12, "bold"), fill=C["header"])
+            for j, sh in enumerate(SHIFTS):
+                x2 = x + j * 3 * pw
+                c.create_rectangle(x2 + 1, 24, x2 + 3 * pw - 1, 43, fill="#fff7d6" if j == 0 else "#dfe4f5", width=0)
+                c.create_text(x2 + 1.5 * pw, 33, text=sh, font=f)
+                for k, cl in enumerate(CLINICS):
+                    c.create_text(x2 + (k + .5) * pw, 55, text=cl, font=f, fill=C["muted"])
+        conf = self._conflicts()
+        for r, d in enumerate(dates):
+            y, seq = self.PH + r * self.PR, self._day(self.cur, d)
+            kind, txt = self._result(self.cur, d)
+            got = txt.split()[-1] if kind in ("ok", "skip") else ""      # 實際登記到的那一格
+            if d == self.p_day:
+                c.create_rectangle(0, y, W, y + self.PR, fill="#dbe7ff", width=0)
+            c.create_text(10, y + self.PR / 2, anchor="w", font=fb, text=f"{d.month}/{d.day}（{WEEK[d.weekday()]}）",
+                          fill="#c0392b" if d.weekday() >= 5 else C["text"])
+            if kind in ("ok", "skip", "bad", "busy"):
+                c.create_text(self.PD - 6, y + self.PR / 2, anchor="e", font=fb,
+                              text={"ok": "✓", "skip": "✓", "bad": "✗", "busy": "…"}[kind],
+                              fill={"ok": C["ok"], "skip": C["ok"], "bad": C["bad"], "busy": C["warn"]}[kind])
+            for i, key in enumerate(cols):
+                x = self.PD + i * pw
+                n = seq.index(key) + 1 if key in seq else 0
+                clash = n == 1 and (d, key) in conf
+                c.create_rectangle(x + 2, y + 4, x + pw - 2, y + self.PR - 4, outline="#cbd5e1",
+                                   fill=C["ok"] if got == short(key) else "#ea580c" if clash else C["primary"] if n == 1 else "#60a5fa" if n
+                                   else "#fffdf3" if key[1] == SHIFTS[0] else "#f3f5fc")
+                if n or got == short(key):
+                    c.create_text(x + pw / 2, y + self.PR / 2, text=str(n or "✓"), font=fn, fill="white")
+            x = W - self.PO
+            if d in days:
+                c.create_text(x + 16, y + self.PR / 2, text=str(days.index(d) + 1), font=fn, fill=C["primary_dk"])
+                c.create_text(x + 38, y + self.PR / 2, text="▲", font=f, fill=C["muted"])
+                c.create_text(x + 60, y + self.PR / 2, text="▼", font=f, fill=C["muted"])
+            c.create_line(0, y + self.PR, W, y + self.PR, fill=C["line"])
+        for i in range(len(core.SITES) + 1):
+            x = self.PD + i * 6 * pw
+            c.create_line(x, 0, x, H, fill="#94a3b8")
+        c.configure(scrollregion=(0, 0, W, H + 2))
+        lines = [f"{i}. {d.month}/{d.day}：" + " → ".join(map(short, self._day(self.cur, d))) for i, d in enumerate(days, 1)]
+        self.p_tip.config(text="登記順序　" + ("　｜　".join(lines) if lines else "（還沒有志願）"))
+
+    def _p_select(self, _e=None):
+        sel = self.p_list.selection()
+        if sel and sel[0] != self.cur:
+            self.cur, self.p_day = sel[0], None
+            self._dirty = True
+
+    def _p_click(self, e):
+        x, y = self.pc.canvasx(e.x), self.pc.canvasy(e.y)
+        dates, cols = self._p_dates(), self._p_cols()
+        r = int((y - self.PH) // self.PR)
+        if not self._acct(self.cur) or y < self.PH or r >= len(dates):
+            return
+        if self._locked():
+            return messagebox.showinfo("提示", "執行中不能修改，請先按「停止」")
+        d = self.p_day = dates[r]
+        i, end = int((x - self.PD) // self.pw), self.PD + self.pw * len(cols)
+        if self.PD <= x < end:
+            seq, key = self._day(self.cur, d), cols[i]
+            seq.remove(key) if key in seq else seq.append(key)
+            self._checkpoint()
+            self._set_day(self.cur, d, seq)
+            self._save_list()
+        elif x >= end + 27 and d in self._days(self.cur):
+            self._shift_day(d, -1 if x < end + 49 else 1)
+        self._draw_panel()
+        self._dirty = True
+
+    def _p_copy_days(self):
+        seq = self._day(self.cur, self.p_day) if self.p_day else []
+        if not seq:
+            return messagebox.showinfo("提示", "先點一個已經填好志願的日期，再按這個按鈕")
+        ds = self._p_dates() if self.sys_dates else [d for d in self._p_dates() if d in self._days(self.cur)]
+        if messagebox.askyesno("套用到所有日期", f"把 {self.p_day.month}/{self.p_day.day} 的順序套用到這個月全部 {len(ds)} 天？\n"
+                               "其他日期原本的志願會被取代（可按「復原」）"):
+            self._checkpoint()
+            for d in ds:
+                self._set_day(self.cur, d, seq)
+            self._changed()
+
+    def _p_copy_accts(self):
+        days = self._days(self.cur) if self._acct(self.cur) else []
+        others = [a for a in self.accts if a["uid"] != self.cur]
+        if not days or not others:
+            return messagebox.showinfo("提示", "目前帳號要先有志願，而且要有其他帳號")
+        to = PickDialog(self, f"把 {self.cur} 這個月的 {len(days)} 天複製給：", others).result
+        if to:
+            self._checkpoint()
+            for u in to:
+                for d in days:
+                    self._set_day(u, d, self._day(self.cur, d))
+            self._changed()
+
+    def _p_clear(self):
+        if self._acct(self.cur) and self._days(self.cur) and messagebox.askyesno("清除", f"清除 {self.cur} 這個月的全部志願？（可按「復原」）"):
+            self._checkpoint()
+            for d in self._days(self.cur):
+                self._set_day(self.cur, d, [])
+            self._changed()
+
     # ----------------------------------------------------------- 資料 ----
+    def _set_day(self, uid, d, slots):
+        """設定某帳號某天的志願；已有這一天就保留原本的送出順序，新的一天排在最後。"""
+        at = next((i for i, w in enumerate(self.wishes) if w["uid"] == uid and w["date"] == d), len(self.wishes))
+        self.wishes = [w for w in self.wishes if not (w["uid"] == uid and w["date"] == d)]
+        self.wishes[at:at] = [{"uid": uid, "date": d, "site": s, "shift": h, "clinics": [c]} for s, h, c in slots]
+
     def _acct(self, uid):
         return next((a for a in self.accts if a["uid"] == uid), None)
 
@@ -568,6 +791,7 @@ class App(tk.Tk):
         self._draw_accts()
         self._draw_matrix()
         self._draw_days()
+        self._draw_panel()
 
     def _draw_calendar(self):
         for w in self.cal_grid.winfo_children():
@@ -739,11 +963,8 @@ class App(tk.Tk):
         uids = [u for u in self._accounts() if u in self.checked]
         for u in uids:
             for d in sorted(self.picked):
-                at = next((i for i, w in enumerate(self.wishes) if w["uid"] == u and w["date"] == d), len(self.wishes))
-                self.wishes = [w for w in self.wishes if not (w["uid"] == u and w["date"] == d)]
                 swap = self.swap_even.get() and d.day % 2 == 0
-                self.wishes[at:at] = [{"uid": u, "date": d, "site": s, "shift": h, "clinics": [SWAP.get(c, c) if swap else c]}
-                                      for s, h, c in self.slots]
+                self._set_day(u, d, [(s, h, SWAP.get(c, c) if swap else c) for s, h, c in self.slots])
         self.log(f"已套用：{'、'.join(uids)}｜{'、'.join(f'{d.month}/{d.day}' for d in sorted(self.picked))}｜"
                  + " → ".join(map(short, self.slots)))
         self.cur = uids[0]
@@ -759,18 +980,22 @@ class App(tk.Tk):
 
     def _move_day(self, k):
         sel = self.day_tree.selection()
-        if not sel or self._locked():
-            return
-        d, days = dt.date.fromisoformat(sel[0]), self._days(self.cur)
+        if sel and not self._locked() and self._shift_day(dt.date.fromisoformat(sel[0]), k):
+            self._redraw()
+
+    def _shift_day(self, d, k):
+        """把目前帳號的某一天往前或往後移一位。"""
+        days = self._days(self.cur)
         i = days.index(d)
         if not 0 <= i + k < len(days):
-            return
+            return False
         self._checkpoint()
         days[i], days[i + k] = days[i + k], days[i]
         rest = [x for x in self._days(self.cur, True) if x not in days]
         mine = {x: [w for w in self.wishes if w["uid"] == self.cur and w["date"] == x] for x in days + rest}
         self.wishes = [w for w in self.wishes if w["uid"] != self.cur] + [w for x in rest + days for w in mine[x]]
-        self._changed()
+        self._save_list()
+        return True
 
     # ----------------------------------------------------------- 帳號 ----
     def _acct_click(self, e):
@@ -1068,6 +1293,7 @@ class App(tk.Tk):
         if self._dirty:
             self._draw_matrix()
             self._draw_days()
+            self._draw_panel()
         self.after(100, self._tick)
 
     def log(self, msg):
@@ -1180,6 +1406,7 @@ class App(tk.Tk):
             self.acct_state[uid] = "已排程" if open_ts else "執行中"
             self._launch(self._opts(uid, pw, rows, open_ts=open_ts, offset=self.offset, preload_sec=self.preload.get(),
                                     retry_sec=self.retry_sec.get()), rows)
+        self.views.select(1)
         self._redraw()
         self.log(f"▶ {len(groups)} 個帳號同時" + (f"排程，{self.open_time.get().strip()} 送出；請勿關閉視窗、勿讓電腦睡眠"
                                           if open_ts else "立即執行"))
@@ -1194,6 +1421,7 @@ class App(tk.Tk):
         if not groups:
             return messagebox.showwarning("提醒", "沒有可以測試的帳號（啟用中、而且有可排日期的志願）")
         self.stop = threading.Event()
+        self.views.select(1)
         self.nb.select(1)
         self.log("開始測試（不會送出預約）")
         for uid, _, rows in groups:

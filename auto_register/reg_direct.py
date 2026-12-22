@@ -9,6 +9,7 @@
 回應是 )]}' 開頭的 JSON，其中 ["op.exec",[0,"<函式回傳值的 JSON 字串>"]]。
 
 規則和瀏覽器模式完全相同：不提早、已有預約跳過、被搶換下一格、送後查證、沒成功重送。
+伺服器忙碌、回應空白或連線中斷時，只要那一格還沒被選走就繼續送同一格，不會提早放棄。
 """
 import http.client
 import json
@@ -22,10 +23,13 @@ import urllib.parse
 import reg_core as core
 import reg_fast
 
-RX_OK_DAYDONE = re.compile(r"一天只能|已經有預約|已有預約|當日已|同一天")
+RX_OK_DAYDONE = re.compile(r"一天只能|一天限|限預約一個|已經有預約|已經有登記|已有預約|已有登記|當日已|同一天")
 RX_TAKEN = re.compile(r"已被|額滿|已滿|被預約|已有人")
 RX_AUTH = re.compile(r"密碼|查無|帳號|員工編號|驗證失敗")
 RX_NOTOPEN = re.compile(r"未開放|尚未|開放時間|非開放|不在開放")
+# 暫時性的失敗：和這一格有沒有名額無關，要繼續送同一格
+RX_TRANSIENT = re.compile(r"忙碌|稍後再試|回應空白|連線錯誤|逾時|HTTP (?:429|5\d\d)|time[d ]*out|too many|simultaneous|lock", re.I)
+PERSIST_SEC = 1500      # 暫時性失敗最多堅持多久（從開放時間起算）
 
 
 class DirectClient:
@@ -71,6 +75,7 @@ class DirectClient:
         headers = {"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8", "X-Same-Domain": "1",
                    "Referer": self.referer, "Origin": f"{self.scheme}://{self.host}", "User-Agent": "Mozilla/5.0"}
         t0 = time.time()
+        ms = lambda: int((time.time() - t0) * 1000)
         for attempt in (1, 2):
             try:
                 c = self._conn(fresh=(attempt == 2))
@@ -78,25 +83,83 @@ class DirectClient:
                           headers=headers)
                 r = c.getresponse()
                 raw = r.read().decode("utf-8", "replace")
-                ms = int((time.time() - t0) * 1000)
-                if r.status != 200:
-                    return False, f"HTTP {r.status}", ms
-                return self._parse(raw) + (ms,)
-            except Exception as e:     # 連線斷了就重建一次
-                err = str(e)
-        return False, f"連線錯誤：{err}", int((time.time() - t0) * 1000)
+            except Exception as e:
+                self._drop()
+                err = str(e) or type(e).__name__
+                # 閒置連線被關閉會立刻失敗，重建一次；等很久才失敗的交給上層先查證再決定
+                if attempt == 1 and time.time() - t0 < 3:
+                    continue
+                return False, f"連線錯誤：{err}", ms()
+            if r.status != 200:
+                return False, f"HTTP {r.status}", ms()
+            return self._parse(raw) + (ms(),)      # 解讀失敗不在這裡重送，避免同一筆送兩次
+
+    def _drop(self):
+        c = getattr(self._local, "conn", None)
+        self._local.conn = None
+        try:
+            c and c.close()
+        except Exception:
+            pass
 
     @staticmethod
     def _parse(raw):
-        txt = raw.split("\n", 1)[1] if raw.startswith(")]}'") else raw
-        data = json.loads(txt.strip())
-        for item in data:
-            if isinstance(item, list) and item and item[0] == "op.exec":
-                status, payload = item[1][0], item[1][1]
-                if status == 0:
-                    return True, (json.loads(payload) if isinstance(payload, str) and payload[:1] in "{[\"" else payload)
-                return False, str(payload)
-        return False, f"無法解讀的回應：{raw[:120]}"
+        """伺服器有時很快回一個沒有內容的回應；標成「回應空白」並附上原文片段，方便之後分析。"""
+        try:
+            txt = raw.split("\n", 1)[1] if raw.startswith(")]}'") else raw
+            for item in json.loads(txt.strip()):
+                if isinstance(item, list) and len(item) > 1 and item[0] == "op.exec" and item[1]:
+                    status, payload = item[1][0], item[1][1]
+                    if status != 0:
+                        return False, str(payload)
+                    if isinstance(payload, str) and payload[:1] in ("{", "[", '"'):
+                        payload = json.loads(payload)
+                    if payload is not None:
+                        return True, payload
+        except Exception:
+            pass
+        return False, "回應空白：" + re.sub(r"\s+", " ", raw)[:160]
+
+
+class SharedReader:
+    """開放後在背景持續讀取最新預約狀況。同一個程式內的所有帳號共用一個讀取，
+    更新速度不變，但不會每個帳號各讀一份、佔用伺服器同時處理的名額。"""
+    _lock = threading.Lock()
+    _groups = {}                # 網址 -> 正在使用的 DirectBooker
+
+    @classmethod
+    def join(cls, booker):
+        url = booker.o["url"]
+        with cls._lock:
+            first = url not in cls._groups
+            cls._groups.setdefault(url, []).append(booker)
+            if first:
+                threading.Thread(target=cls._loop, args=(url,), daemon=True).start()
+
+    @classmethod
+    def leave(cls, booker):
+        with cls._lock:
+            g = cls._groups.get(booker.o["url"], [])
+            if booker in g:
+                g.remove(booker)
+
+    @classmethod
+    def _loop(cls, url):
+        client = DirectClient(url)
+        while True:
+            with cls._lock:
+                users = [b for b in cls._groups[url] if not b.stop.is_set()]
+                if not users:
+                    del cls._groups[url]
+                    return
+            ok, data, _ = client.call("getInitialData")
+            ok = ok and isinstance(data, dict)
+            if ok:
+                with cls._lock:
+                    users = list(cls._groups[url])      # 讀取期間才加入的帳號也一起更新
+                for b in users:
+                    b._absorb(data)
+            time.sleep(max(min((b.o.get("refresh_sec", 0.0) for b in users), default=0.0), 0.05 if ok else 0.5))
 
 
 class DirectBooker(reg_fast.FastBooker):
@@ -120,6 +183,19 @@ class DirectBooker(reg_fast.FastBooker):
             raise RuntimeError(f"讀取系統資料失敗：{data}")
         return data, ms
 
+    def _initial_retry(self, tries=6, until=None):
+        """讀取系統資料；讀不到就再讀，不因一次空白回應就放棄。"""
+        n = 0
+        while True:
+            n += 1
+            try:
+                return self._initial()
+            except Exception as e:
+                if self.stop.is_set() or (until is None and n >= tries) or (until is not None and time.time() >= until):
+                    raise
+                self.log(f"  第 {n} 次讀取失敗，再讀一次（{str(e)[:60]}）")
+                self.stop.wait(min(0.5 * n, 2))
+
     def _mine(self, data):
         uid = str(self.o["user_id"]).upper()
         return [[b["date"], b["location"], b["shift"], b.get("clinicType") or "診1"]
@@ -134,17 +210,6 @@ class DirectBooker(reg_fast.FastBooker):
                 self.taken.add(key)
                 if str(b.get("empId", "")).upper() == uid:
                     self.my_days[b["date"]] = key[1:]
-
-    def _refresher(self, done):
-        """開放後在背景每隔幾秒讀一次系統最新預約狀況（另一條連線，不影響送出）。"""
-        while not done.is_set() and not self.stop.is_set():
-            try:
-                ok, data, _ = self.client.call("getInitialData")
-                if ok and isinstance(data, dict):
-                    self._absorb(data)
-            except Exception:
-                pass
-            done.wait(max(0.0, self.o.get("refresh_sec", 0.0)) or 0.05)
 
     def _dry_data(self, data):
         uid = str(self.o["user_id"]).upper()
@@ -166,13 +231,14 @@ class DirectBooker(reg_fast.FastBooker):
         text = {"ok": f"✓ {c['clinic']} 成功（{sec}）", "taken": f"… {c['clinic']} 已被選走，換下一個（{sec}）",
                 "daydone": f"- 這天已有你的預約（{msg[:20]}）", "auth": f"✗ 帳號或密碼錯誤：{msg[:30]}",
                 "notopen": "… 伺服器回覆尚未開放，重試中", "retry": f"… 未成功（{msg[:30]}），立即重送",
+                "busy": f"… {c['clinic']} {'伺服器忙碌' if '忙碌' in msg else msg[:4]}（{sec}），繼續送同一格",
                 "fail": f"✗ {c['clinic']} 失敗：{msg[:30]}（{sec}）"}[kind]
         self.log(f"{name}：{text}" + (f"  {msg}" if kind in ("ok", "fail") else ""))
         if not str(self.result.get(c["idx"], "")).startswith("✓"):
             self.result[c["idx"]] = text
             self.on_status(c["idx"], text)
 
-    def _one_day(self, day, go, deadline, out, stop_all, warm=True):
+    def _one_day(self, day, go, deadline, out, stop_all, persist, warm=True):
         """一個日期：依候選順序送出，邏輯與瀏覽器模式的 ORCH_JS 相同。"""
         if warm:
             try:
@@ -181,19 +247,20 @@ class DirectBooker(reg_fast.FastBooker):
                 pass
         go.wait()
         for c in day["cands"]:
-            tries = 0
-            with self._snap_lock:
-                mine = self.my_days.get(day["date"])
-                gone = (day["date"], c["location"], c["shift"], c["clinic"]) in self.taken
-            if mine:          # 這個帳號這天已經有預約（例如另一台電腦先登記成功）→ 整天跳過
-                self._status("daydone", c, day["date"], 0, f"已有預約 {mine[0]} {mine[1]} {mine[2]}")
-                out[day["date"]] = "daydone"
-                return
-            if gone:          # 送出前就知道這格已被選走 → 不送，立刻下一個選擇
-                d = day["date"][5:].replace("-", "/")
-                self.log(f"{d} {c['location']} {c['shift']} {c['clinic']}：已被選走（最新狀況），跳過不送")
-                continue
+            tries = busy = 0
             while not stop_all.is_set() and not self.stop.is_set():
+                # 每次送出前（包括重送）都看最新狀況
+                with self._snap_lock:
+                    mine = self.my_days.get(day["date"])
+                    gone = (day["date"], c["location"], c["shift"], c["clinic"]) in self.taken
+                if mine:      # 這天已經有預約（前一次其實成功，或另一台電腦先登記）→ 整天完成
+                    self._status("daydone", c, day["date"], 0, f"已有預約 {mine[0]} {mine[1]} {mine[2]}")
+                    out[day["date"]] = "daydone"
+                    return
+                if gone:      # 已被選走 → 不送，立刻下一個選擇
+                    d = day["date"][5:].replace("-", "/")
+                    self.log(f"{d} {c['location']} {c['shift']} {c['clinic']}：已被選走（最新狀況），跳過不送")
+                    break
                 self.log(f"→ 送出 {day['date'][5:].replace('-', '/')} {c['location']} {c['shift']} {c['clinic']}")
                 ok, res, ms = self.client.call("createBooking", day["date"], c["location"], c["shift"], c["clinic"],
                                                self.o["user_id"], self.o["password"])
@@ -220,6 +287,14 @@ class DirectBooker(reg_fast.FastBooker):
                     self._status("notopen", c, day["date"], ms, msg)
                     time.sleep(0.3)
                     continue
+                if RX_TRANSIENT.search(msg) and time.time() < persist:
+                    busy += 1
+                    self._status("busy", c, day["date"], ms, msg)
+                    if "回應空白" in msg and busy in (1, 20):
+                        self.log(f"  伺服器原文：{msg[5:]}")
+                    if ms < 3000:          # 很快就被退回時稍等再送，越多次等越久（最多 1.5 秒）
+                        self.stop.wait(min(0.2 * busy, 1.5))
+                    continue
                 if tries < 3:
                     tries += 1
                     self._status("retry", c, day["date"], ms, msg)
@@ -232,6 +307,33 @@ class DirectBooker(reg_fast.FastBooker):
         self.log(f"✗ {day['date'][5:]}：清單上的班都沒有登記成功")
         out[day["date"]] = "none"
 
+    def _preread(self, open_ts, off):
+        """開放前先讀一次系統資料。讀太慢或讀不到時不能拖過開放時間：先照清單送出，資料由背景更新補上。"""
+        box = {}
+
+        def work():
+            try:
+                box["r"] = self._initial_retry(until=open_ts - off if open_ts else None)
+            except Exception as e:
+                box["e"] = e
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        while t.is_alive():
+            if self.stop.is_set():
+                raise core.Stopped()
+            if open_ts and time.time() + off >= open_ts - 1:
+                break
+            t.join(0.1)
+        if "r" in box:
+            data, ms = box["r"]
+            self._absorb(data)
+            self.log(f"系統回應 {ms/1000:.1f} 秒")
+            return data
+        if not open_ts and self.o.get("dry_run"):
+            raise box.get("e") or RuntimeError("讀取系統資料失敗")
+        self.log("⚠ 開放前沒有讀到系統資料，直接照清單送出（已有預約的日期伺服器會自動擋下）")
+        return {}
+
     # ------------------------------------------------------------------ 主程式
     def run(self):
         o = self.o
@@ -241,9 +343,7 @@ class DirectBooker(reg_fast.FastBooker):
             if open_ts:
                 core.wait_until(open_ts - o.get("preload_sec", 30), off, self.stop, self.log, "距離預先連線 ")
             self.log("【直接連線模式】讀取系統資料…")
-            data, ms = self._initial()
-            self._absorb(data)
-            self.log(f"系統回應 {ms/1000:.1f} 秒")
+            data = self._preread(open_ts, off)
             if o.get("dry_run"):
                 self.log("【測試模式】不會送出任何預約")
                 self.dry_report(self._dry_data(data))
@@ -263,6 +363,7 @@ class DirectBooker(reg_fast.FastBooker):
 
             t0 = time.time()
             todo, rounds, mine = plan, o.get("max_rounds", 3), None
+            persist = max(time.time(), (open_ts - off) if open_ts else 0) + o.get("persist_sec", PERSIST_SEC)
             for rnd in range(1, rounds + 1):
                 go, stop_all, out = threading.Event(), threading.Event(), {}
                 deadline = time.time() + o.get("retry_sec", 90) + (max(0, open_ts - time.time() - off) if open_ts and rnd == 1 else 0)
@@ -276,10 +377,10 @@ class DirectBooker(reg_fast.FastBooker):
                         for i, d in enumerate(days):
                             if stop_all.is_set() or self.stop.is_set():
                                 break
-                            self._one_day(d, go, deadline, out, stop_all, warm=False)
+                            self._one_day(d, go, deadline, out, stop_all, persist, warm=False)
                     ths = [threading.Thread(target=seq_run, daemon=True)]
                 else:
-                    ths = [threading.Thread(target=self._one_day, args=(d, go, deadline, out, stop_all), daemon=True)
+                    ths = [threading.Thread(target=self._one_day, args=(d, go, deadline, out, stop_all, persist), daemon=True)
                            for d in todo]
                 for t in ths:
                     t.start()          # 各自先建好連線，等 go 訊號
@@ -293,12 +394,12 @@ class DirectBooker(reg_fast.FastBooker):
                 self.log(f"[標準時間 {now}] 第 {rnd} 輪" + ("依序送出（一次一班）" if o.get("sequential", True) else "同時送出")
                          + f" {len(todo)} 天：" + "、".join(x["date"][5:] for x in todo))
                 go.set()
-                snap_done = threading.Event()
-                ref = threading.Thread(target=self._refresher, args=(snap_done,), daemon=True)
-                ref.start()
-                for t in ths:
-                    t.join()
-                snap_done.set()
+                SharedReader.join(self)
+                try:
+                    for t in ths:
+                        t.join()
+                finally:
+                    SharedReader.leave(self)
                 okn = sum(1 for d in todo if out.get(d["date"]) == "ok")
                 self.log(f"第 {rnd} 輪：{okn}/{len(todo)} 天回報成功（累計 {time.time() - t0:.1f} 秒）")
                 if "auth" in out.values():
@@ -306,7 +407,8 @@ class DirectBooker(reg_fast.FastBooker):
                     break
                 self.log("向系統查證預約紀錄…")
                 try:
-                    data, _ = self._initial()
+                    data, _ = self._initial_retry()
+                    self._absorb(data)
                     mine = self._mine(data)
                 except Exception as e:
                     self.log(f"  查證失敗（{e}），改以伺服器回報為準")

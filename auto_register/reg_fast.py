@@ -23,7 +23,7 @@ import time
 import reg_core as core
 
 ORCH_JS = r"""
-async ({plan, uid, pw, retryMs, deadline, seq}) => {
+async ({plan, uid, pw, retryMs, deadline, persist, seq}) => {
   const log = (...a) => console.log('[REG]' + JSON.stringify(a));
   const call = (fn, ...args) => new Promise(res =>
     google.script.run
@@ -42,23 +42,27 @@ async ({plan, uid, pw, retryMs, deadline, seq}) => {
       const r = await call('getInitialData'); if (r.ok) absorb(r.r); await sleep(r.ok ? 50 : 500); } })();
   const one = async (day) => {
     for (const c of day.cands) {
-      let netTries = 0;
-      if (myDays.has(day.date)) { const m = myDays.get(day.date);
-        log('daydone', c.idx, day.date, '', '', c.clinic, 0, '已有預約 ' + m.join(' ')); return 'daydone'; }
-      if (taken.has(K(day.date, c.location, c.shift, c.clinic))) {
-        log('pretaken', c.idx, day.date, c.location, c.shift, c.clinic, 0, '已被選走（最新狀況）'); continue; }
+      let netTries = 0, busy = 0;
       while (!stopAll) {
+        // 每次送出前（包括重送）都看最新狀況
+        if (myDays.has(day.date)) { const m = myDays.get(day.date);
+          log('daydone', c.idx, day.date, '', '', c.clinic, 0, '已有預約 ' + m.join(' ')); return 'daydone'; }
+        if (taken.has(K(day.date, c.location, c.shift, c.clinic))) {
+          log('pretaken', c.idx, day.date, c.location, c.shift, c.clinic, 0, '已被選走（最新狀況）'); break; }
         const t0 = performance.now();
         log('send', c.idx, day.date, c.location, c.shift, c.clinic);
         const r = await call('createBooking', day.date, c.location, c.shift, c.clinic, uid, pw);
         const ms = Math.round(performance.now() - t0);
-        const msg = r.ok ? String((r.r && r.r.message) || '') : r.e;
+        const msg = r.ok ? (r.r ? String(r.r.message || '') : '回應空白') : r.e;
         if (r.ok && r.r && r.r.success) { log('ok', c.idx, day.date, c.location, c.shift, c.clinic, ms, msg); return 'ok'; }
-        if (/一天只能|已經有預約|已有預約|當日已|同一天/.test(msg)) { log('daydone', c.idx, day.date, '', '', c.clinic, ms, msg); return 'daydone'; }
+        if (/一天只能|一天限|限預約一個|已經有預約|已經有登記|已有預約|已有登記|當日已|同一天/.test(msg)) { log('daydone', c.idx, day.date, '', '', c.clinic, ms, msg); return 'daydone'; }
         if (/已被|額滿|已滿|被預約|已有人/.test(msg)) { taken.add(K(day.date, c.location, c.shift, c.clinic)); log('taken', c.idx, day.date, c.location, c.shift, c.clinic, ms, msg); break; }
         if (/密碼|查無|帳號|員工編號|驗證失敗/.test(msg)) { stopAll = true; log('auth', c.idx, day.date, '', '', c.clinic, ms, msg); return 'auth'; }
         if (/未開放|尚未|開放時間|非開放|不在開放/.test(msg) && Date.now() < deadline) {
           log('notopen', c.idx, day.date, c.location, c.shift, c.clinic, ms, msg); await sleep(retryMs); continue; }
+        if (/忙碌|稍後再試|回應空白|連線|逾時|NetworkError|HTTP|time[d ]*out|too many|simultaneous|lock/i.test(msg) && Date.now() < persist) {
+          busy++; log('busy', c.idx, day.date, c.location, c.shift, c.clinic, ms, msg);
+          if (ms < 3000) await sleep(Math.min(200 * busy, 1500)); continue; }
         if (netTries++ < 3) { log(r.ok ? 'retry' : 'neterr', c.idx, day.date, c.location, c.shift, c.clinic, ms, msg); continue; }
         log('fail', c.idx, day.date, c.location, c.shift, c.clinic, ms, msg);
         break;
@@ -86,7 +90,7 @@ async ({plan, uid, pw, retryMs, deadline, seq}) => {
 
 MY_BOOKINGS_JS = r"""
 (uid) => new Promise(res => google.script.run
-  .withSuccessHandler(r => res((r && r.bookings || []).filter(b => String(b.empId) === String(uid))
+  .withSuccessHandler(r => res(!r || !r.bookings ? 'ERR 回應空白' : r.bookings.filter(b => String(b.empId) === String(uid))
      .map(b => [b.date, b.location, b.shift, b.clinicType || '診1'])))
   .withFailureHandler(e => res('ERR ' + e)).getInitialData())
 """
@@ -194,6 +198,7 @@ class FastBooker:
             "notopen": f"… 伺服器回覆尚未開放，重試中",
             "neterr": f"… 連線錯誤，立即重送（{msg[:30]}）",
             "retry": f"… 未成功（{msg[:30]}），立即重送",
+            "busy": f"… {clinic} {'伺服器忙碌' if '忙碌' in msg else msg[:4]}（{sec}），繼續送同一格",
             "fail": f"✗ {clinic} 失敗：{msg[:30]}（{sec}）",
             "none": None,
         }.get(kind)
@@ -366,9 +371,11 @@ class FastBooker:
                          + f" {len(plan)} 天：" + "、".join(x["date"][5:] for x in plan))
                 t0 = time.time()
                 todo, mine, rounds = plan, [], o.get("max_rounds", 3)
+                persist = int((time.time() + o.get("persist_sec", 1500)) * 1000)
                 for rnd in range(1, rounds + 1):
                     res = frame.evaluate(ORCH_JS, {"plan": todo, "uid": o["user_id"], "pw": o["password"],
                                                    "retryMs": 300, "seq": bool(o.get("sequential", True)),
+                                                   "persist": persist,
                                                    "deadline": int((time.time() + o.get("retry_sec", 90)) * 1000)})
                     ok = sum(r == "ok" for r in res)
                     self.log(f"第 {rnd} 輪：{ok}/{len(todo)} 天回報成功（累計 {time.time() - t0:.1f} 秒）")
@@ -377,7 +384,12 @@ class FastBooker:
                         break
                     # 送出後一定向系統查證：以系統紀錄為準
                     self.log("向系統查證預約紀錄…")
-                    mine = frame.evaluate(MY_BOOKINGS_JS, o["user_id"])
+                    for k in range(6):          # 讀不到就再讀，不因一次失敗就放棄查證
+                        mine = frame.evaluate(MY_BOOKINGS_JS, o["user_id"])
+                        if isinstance(mine, list) or self.stop.is_set():
+                            break
+                        self.log(f"  第 {k + 1} 次查證讀取失敗，再讀一次")
+                        self.stop.wait(min(0.5 * (k + 1), 2))
                     if not isinstance(mine, list):
                         self.log(f"  查證失敗（{mine}），改以伺服器回報為準")
                         todo = [d for d, r in zip(todo, res) if r not in ("ok", "daydone")]

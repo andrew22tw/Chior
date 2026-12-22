@@ -10,6 +10,7 @@ CHROME = "/opt/pw-browsers/chromium"
 
 JS = r"""
 () => new Promise(ok => google.script.run.withSuccessHandler(r => {
+  if (!r) return ok({err: '回應空白'});
   const s = r.systemSettings || {};
   // 院區可能有啟用期間（locationList 的 startDate／endDate）；未啟用的院區不算名額
   const locs = (r.locationList && r.locationList.length) ? r.locationList : (r.locations || []).map(n => ({name: n}));
@@ -79,9 +80,13 @@ def fetch(url=None, chrome_path=None):
                 pg.wait_for_timeout(100)
             if not fr:
                 return {"err": "系統網頁載入失敗"}
-            r = fr.evaluate(JS)
-            if r.get("err"):
-                return r
+            for k in range(5):                  # 伺服器偶爾回空白或不完整的資料：再讀一次
+                r = fr.evaluate(JS)
+                if not r.get("err") and r.get("openDay") and r.get("start") and r.get("end"):
+                    break
+                pg.wait_for_timeout(2000 * (k + 1))
+            else:
+                return {"err": r.get("err") or "系統回傳的設定不完整，請稍後再試"}
             out = summarize(r)
             out["target_dates"] = [d for d, _ in r["days"] if d.startswith(out["target_month"])]
             return out

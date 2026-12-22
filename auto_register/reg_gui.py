@@ -27,7 +27,7 @@ HERE = core.app_dir()
 SAVE = HERE / "gui_settings.json"     # 只存清單與時間設定，不存 ID / 密碼
 WEEK = "一二三四五六日"
 APP_NAME = "預班自動登記 Pro"
-APP_VERSION = "v2.0"
+APP_VERSION = "v2.2"
 CLINIC_ORDERS = {
     "診1→診2→備援": ["診1", "診2", "備援"],     # 預設
     "診2→診1→備援": ["診2", "診1", "備援"],     # 有時候互換
@@ -476,6 +476,8 @@ class App(tk.Tk):
             return
         if not self.synced:                   # 一定要先對好標準時間才排程，避免提早送出
             return self.after(1000, lambda: self._auto_go(why))
+        if self._busy():                      # 測試或錄製還在進行：等它結束再自動開始
+            return self.after(1000, lambda: self._auto_go(why))
         self.auto = "done"
         if why:
             self.log(why)
@@ -888,7 +890,12 @@ class App(tk.Tk):
             groups.append((uid, pw, rows))
         return groups
 
+    def _busy(self):
+        return any(t.is_alive() for t in self.workers)
+
     def _start(self, scheduled, auto=False):
+        if self._busy():                      # 同一份清單只能執行一次，避免每個帳號開兩份互相搶
+            return self.log("已經在執行中，這次啟動略過（不重複執行）")
         if not self._ensure_url():
             return messagebox.showwarning("提醒", "請先輸入系統網址")
         if not self.wishes:
@@ -903,8 +910,9 @@ class App(tk.Tk):
                 if not auto and not messagebox.askyesno("提醒", "開放時間已過，要立即執行嗎？"):
                     return
                 open_ts = None
+        self.auto = "done"                    # 手動開始後，清單的「自動啟動」不再觸發第二次
         groups = self._per_account()
-        if not groups:
+        if not groups or self._busy():
             return
         for w in self.wishes:
             w["status"] = "等待中"

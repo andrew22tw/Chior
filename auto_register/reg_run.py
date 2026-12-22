@@ -27,6 +27,7 @@ ap.add_argument("--now", action="store_true", help="立即送出，不等開放�
 ap.add_argument("--parallel", action="store_true", help="各天同時送出（預設：一次一班，完成後下一天）")
 ap.add_argument("--mode", choices=["browser", "direct"], default="browser",
                 help="browser＝開瀏覽器從系統網頁送出（預設）；direct＝不開瀏覽器，直接送出相同請求")
+ap.add_argument("--refresh", type=float, default=0, help="直接模式：兩次讀取最新狀況之間的秒數（多個帳號分開執行時建議 5）")
 ap.add_argument("--url", help="系統網址（也可用環境變數 REG_URL 或 wishes.json 的 url）")
 ap.add_argument("--dry-run", action="store_true", help="測試：載入系統、檢查清單與 ID，不送出任何預約")
 ap.add_argument("--open-time", help="覆寫開放時間，例如 2026-11-14 09:00:00（台灣時間）")
@@ -66,4 +67,4 @@ if not url:
 (reg_direct.DirectBooker if a.mode == "direct" else reg_fast.FastBooker)({"url": url, "user_id": uid, "password": pw,
                      "wishes": wishes, "keep_order": bool(data.get("keep_order")), "sequential": not a.parallel, "open_ts": open_ts, "offset": offset, "preload_sec": 40,
                      "retry_sec": 120, "capture": True, "headless": True, "keep_open": False,
-                     "chrome_path": a.chrome, "dry_run": a.dry_run}, log=log).run()
+                     "chrome_path": a.chrome, "dry_run": a.dry_run, "refresh_sec": a.refresh}, log=log).run()

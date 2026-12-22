@@ -662,8 +662,9 @@ class App(tk.Tk):
             c.create_text(20, 60, anchor="w", fill=C["muted"], font=("TkDefaultFont", 11),
                           text="還沒有帳號。請在左下角按「＋新增」或「批次新增」，或按右上角「載入清單」。")
         c.configure(scrollregion=(0, 0, W, self.HEAD + max(1, len(self.accts)) * self.ROWH + 4))
-        txt = "；".join(f"{k[0].month}/{k[0].day} {short(k[1])}：{'、'.join(us)}" for k, us in sorted(conf.items()))
-        self.warn_lbl.config(text=f"⚠ 首選相同，會互相搶：{txt}" if txt else "")
+        txt = "；".join(f"{k[0].month}/{k[0].day} {short(k[1])}：{'、'.join(us)}" for k, us in sorted(conf.items())[:4])
+        more = f"…等 {len(conf)} 組（總表橘色格子）" if len(conf) > 4 else ""
+        self.warn_lbl.config(text=f"⚠ 首選相同，會互相搶：{txt}{more}" if txt else "")
 
     def _draw_days(self):
         t, sel = self.day_tree, self.day_tree.selection()
